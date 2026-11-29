@@ -12,7 +12,7 @@
 
 [English](README.md) | 简体中文
 
-<img src="docs/images/hero.jpg" alt="Genkan 桌面与手机界面" width="900">
+<img src="docs/images/hero-zh.jpg" alt="Genkan 桌面与手机界面" width="900">
 
 </div>
 

@@ -38,7 +38,7 @@ export interface StackProps {
   units: GridUnit[]
 }
 
-const SWIPE_SKIP = 'input,textarea,select,button,a,iframe,[data-sort="1"],.wg-stack-nav,.wg-stack-dots,.wg-actions,.wg-resize'
+const SWIPE_SKIP = 'input,textarea,select,button,iframe,[data-sort="1"],.wg-stack-nav,.wg-stack-dots,.wg-actions,.wg-resize'
 const INTERVAL_OPTS = [0, 5, 10, 15, 30, 60]
 
 function StackSlide({
@@ -324,7 +324,7 @@ export function WidgetStack({ stackId, lead, items, edit, order, units }: StackP
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     const tg = e.target as HTMLElement | null
-    if (tg && tg.closest('input,textarea,select,button,.wg-grip,.wg-resize')) return
+    if (tg && (tg.closest('input,textarea,select,.wg-grip,.wg-resize,[data-sort="1"]') || tg.isContentEditable)) return
     if (n < 2) return
     e.preventDefault()
     if (e.key === 'ArrowRight') go((activeIdx + 1) % n, 1)
@@ -393,6 +393,7 @@ export function WidgetStack({ stackId, lead, items, edit, order, units }: StackP
         data-fixed={fixed ? '1' : undefined}
         data-tone={activeTone}
         onContextMenu={onContextMenu}
+        onDragStart={(e) => !edit && e.preventDefault()}
         onPointerDown={onPointerDown}
         onPointerEnter={(e) => {
           if (e.pointerType !== 'touch') setHovered(true)

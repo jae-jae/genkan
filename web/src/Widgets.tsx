@@ -249,7 +249,7 @@ export function useWidgetData(inst: WidgetInstance, refreshSec: number, active: 
     const curCached = curHit && curHit.cfgKey === cfgKey ? curHit : undefined
 
     if (mode === 'idle') {
-      if (curCached) setSt({ view: curCached.view, loading: false })
+      setSt(curCached ? { view: curCached.view, loading: false } : (s) => (s.loading ? { view: s.view, loading: false } : s))
       return
     }
 

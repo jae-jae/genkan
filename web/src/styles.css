@@ -1152,6 +1152,7 @@ a.wg-li:hover { background: rgba(255, 255, 255, 0.12); }
   touch-action: pan-y;
   box-shadow: 0 5px 0 -3px rgba(255, 255, 255, 0.14), 0 6px 14px -2px rgba(6, 8, 30, 0.22), var(--shadow);
 }
+.wg.wg-stack a, .wg.wg-stack img { -webkit-user-drag: none; }
 .wg-stack-vp { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 .wg-stack[data-fixed='1'] .wg-stack-vp { display: flex; flex-direction: column; }
 .wg-stack-slide { min-width: 0; will-change: transform, opacity; }

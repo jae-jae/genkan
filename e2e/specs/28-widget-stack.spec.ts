@@ -203,6 +203,14 @@ export async function widget() {
     await expect(stack).toHaveAttribute('data-index', '0')
     const linkEl = slides.nth(0).locator('a').first()
     await expect(linkEl).toBeVisible()
+    // Wait for slide transition to finish so the link's hit box is inside the stack viewport.
+    await expect
+      .poll(async () => {
+        const sb0 = await stack.boundingBox()
+        const lb0 = await linkEl.boundingBox()
+        return !!sb0 && !!lb0 && lb0.x >= sb0.x && lb0.x + lb0.width <= sb0.x + sb0.width + 1
+      })
+      .toBe(true)
     const lb = (await linkEl.boundingBox())!
     const sx = lb.x + lb.width * 0.75
     const sy = lb.y + lb.height / 2

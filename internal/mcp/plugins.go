@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jae-jae/genkan/internal/plugin"
+	"github.com/jae-jae/genkan/internal/store"
 )
 
 const pluginDocs = " Native Linux SSH metrics use await genkan.ssh.stats(options), require permissions.ssh=true; an optional SHA256 host fingerprint pins server identity, otherwise verification is skipped; private keys use secret fields with multiline:true. Plugin authoring guide: docs/PLUGINS.md (an ES module exporting `manifest`, optionally `messages` for localization with t()/ctx.t, and async hook functions wallpaper/widget/search/schedule/action). 插件开发说明见 docs/PLUGINS.md。"
@@ -302,7 +303,7 @@ func (s *Server) pluginTools() []tool {
 		},
 		{
 			name: "list_widgets", title: "List widgets", readOnly: true, idempotent: true,
-			desc:   "List widget instances placed on the start page (id, plugin, widget kind, workspace_id (\"\" = all workspaces), config with secrets blanked, sort, w columns, h pixels). 小组件实例列表。",
+			desc:   "List widget instances placed on the start page (id, plugin, widget kind, workspace_id (\"\" = all workspaces), config with secrets blanked, sort, w columns, h pixels, and optional stack_id/stack_order/stack_interval). 小组件实例列表。",
 			schema: obj(M{}),
 			fn: func(json.RawMessage) (any, error) {
 				m, err := mgr()
@@ -314,7 +315,7 @@ func (s *Server) pluginTools() []tool {
 		},
 		{
 			name: "add_widget", title: "Add widget",
-			desc: "Place a widget of an installed plugin on the start page. plugin/widget come from list_plugins (plugin.widgets[].id); config follows that widget's config schema. workspace_id empty = shown in every workspace. 添加小组件。",
+			desc: "Place a widget of an installed plugin on the start page. plugin/widget come from list_plugins (plugin.widgets[].id); config follows that widget's config schema. workspace_id empty = shown in every workspace. Optionally provide stack_id to append to an existing stack. 添加小组件。",
 			schema: obj(M{
 				"plugin":       str("Plugin id."),
 				"widget":       str("Widget id declared by the plugin."),
@@ -322,6 +323,7 @@ func (s *Server) pluginTools() []tool {
 				"config":       cfgObj("Instance config values."),
 				"w":            M{"type": "integer", "minimum": 0, "maximum": 6, "description": "Width in grid columns of 6 (0 = default from the widget's size: s=2, m=4, l=6)."},
 				"h":            M{"type": "integer", "minimum": 0, "maximum": 1200, "description": "Height in pixels (0 = automatic by content, else 80..1200)."},
+				"stack_id":     str("Optional existing stack id to append this widget to (syncs workspace_id, w, h, stack_interval)."),
 			}, "plugin", "widget"),
 			fn: func(args json.RawMessage) (any, error) {
 				m, err := mgr()
@@ -341,14 +343,17 @@ func (s *Server) pluginTools() []tool {
 		},
 		{
 			name: "update_widget", title: "Update widget", idempotent: true,
-			desc: "Change a widget instance: workspace, order, size (w columns 0-6, h pixels) or config (merged: given keys change, null removes a key). 修改小组件。",
+			desc: "Change a widget instance: workspace, order, size (w columns 0-6, h pixels), stack membership/order/interval, or config (merged: given keys change, null removes a key). When stacked, changing workspace_id, w, h or stack_interval syncs across the whole stack. 修改小组件。",
 			schema: obj(M{
-				"id":           str("Widget instance id."),
-				"workspace_id": str("Workspace id, or \"\" for all workspaces."),
-				"config":       cfgObj("Instance config values to change."),
-				"sort":         M{"type": "integer", "description": "Display order."},
-				"w":            M{"type": "integer", "minimum": 0, "maximum": 6, "description": "Width in grid columns of 6 (0 = default from the widget's size)."},
-				"h":            M{"type": "integer", "minimum": 0, "maximum": 1200, "description": "Height in pixels (0 = automatic, else 80..1200)."},
+				"id":             str("Widget instance id."),
+				"workspace_id":   str("Workspace id, or \"\" for all workspaces."),
+				"config":         cfgObj("Instance config values to change."),
+				"sort":           M{"type": "integer", "description": "Display order."},
+				"w":              M{"type": "integer", "minimum": 0, "maximum": 6, "description": "Width in grid columns of 6 (0 = default from the widget's size)."},
+				"h":              M{"type": "integer", "minimum": 0, "maximum": 1200, "description": "Height in pixels (0 = automatic, else 80..1200)."},
+				"stack_id":       str("Target stack id to join, or \"\" to remove from its current stack."),
+				"stack_order":    M{"type": "integer", "minimum": 0, "description": "0-based order inside the stack."},
+				"stack_interval": M{"type": "integer", "minimum": 0, "maximum": 3600, "description": "Auto-rotation interval in seconds for the stack (0 = off, else 3..3600)."},
 			}, "id"),
 			fn: func(args json.RawMessage) (any, error) {
 				m, err := mgr()
@@ -368,6 +373,70 @@ func (s *Server) pluginTools() []tool {
 					return nil, err
 				}
 				return M{"widget": w}, nil
+			},
+		},
+		{
+			name: "stack_widgets", title: "Stack widgets",
+			desc: "Stack a source widget (or its stack) onto a target widget (or its stack). Max 10 widgets per stack; members adopt the target's workspace_id, w, h and stack_interval. 将小组件堆叠在一起。",
+			schema: obj(M{
+				"source_id": str("Source widget instance id."),
+				"target_id": str("Target widget instance id."),
+			}, "source_id", "target_id"),
+			fn: func(args json.RawMessage) (any, error) {
+				m, err := mgr()
+				if err != nil {
+					return nil, err
+				}
+				var a struct {
+					SourceID string `json:"source_id"`
+					TargetID string `json:"target_id"`
+				}
+				if err := decode(args, &a); err != nil {
+					return nil, err
+				}
+				if a.SourceID == "" || a.TargetID == "" {
+					return nil, errors.New("source_id and target_id are required")
+				}
+				stackID, widgets, err := m.StackWidgets(a.SourceID, a.TargetID)
+				if err != nil {
+					return nil, err
+				}
+				return M{"stack_id": stackID, "widgets": widgets}, nil
+			},
+		},
+		{
+			name: "update_widget_stack", title: "Update widget stack", idempotent: true,
+			desc: "Update a widget stack: reorder slides (order), set auto-rotation interval (0=off, 3..3600s), resize (w/h), change workspace_id, remove one slide (remove_id), or dissolve the stack. 更新小组件堆叠。",
+			schema: obj(M{
+				"stack_id":     str("Stack id."),
+				"order":        strArr("Ordered list of widget instance ids in the stack."),
+				"interval":     M{"type": "integer", "minimum": 0, "maximum": 3600, "description": "Auto-rotation interval in seconds (0 = off, else 3..3600)."},
+				"w":            M{"type": "integer", "minimum": 0, "maximum": 6, "description": "Width in grid columns of 6 (0 = default)."},
+				"h":            M{"type": "integer", "minimum": 0, "maximum": 1200, "description": "Height in pixels (0 = automatic, else 80..1200)."},
+				"workspace_id": str("Workspace id, or \"\" for all workspaces."),
+				"remove_id":    str("Widget instance id to remove from the stack (auto-dissolves if <= 1 remains)."),
+				"dissolve":     boolean("Dissolve the stack back into independent widgets."),
+			}, "stack_id"),
+			fn: func(args json.RawMessage) (any, error) {
+				m, err := mgr()
+				if err != nil {
+					return nil, err
+				}
+				var a struct {
+					StackID string `json:"stack_id"`
+					store.WidgetStackPatch
+				}
+				if err := decode(args, &a); err != nil {
+					return nil, err
+				}
+				if a.StackID == "" {
+					return nil, errors.New("stack_id is required")
+				}
+				widgets, err := m.UpdateStack(a.StackID, a.WidgetStackPatch)
+				if err != nil {
+					return nil, err
+				}
+				return M{"widgets": widgets}, nil
 			},
 		},
 		{

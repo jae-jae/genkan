@@ -146,6 +146,7 @@ func (s *Store) ImportData(mode string, in Export) (res ImportResult, err error)
 	// Widgets: keep those whose plugin will exist and whose workspace was imported.
 	var wgs []WidgetInstance
 	wmap := map[string]ImportedWidget{}
+	stackMap := map[string]string{}
 	for _, w := range in.Widgets {
 		nws := ""
 		if w.WorkspaceID != "" {
@@ -165,8 +166,32 @@ func (s *Store) ImportData(mode string, in Export) (res ImportResult, err error)
 		if merge || !validID(id) {
 			id = NewID()
 		}
+		sid := w.StackID
+		if sid != "" {
+			if len(sid) > 64 || hasControl(sid) {
+				sid = ""
+			} else if merge || !validID(sid) {
+				if mapped, ok := stackMap[sid]; ok {
+					sid = mapped
+				} else {
+					mapped = NewID()
+					stackMap[sid] = mapped
+					sid = mapped
+				}
+			}
+		}
+		sOrder := w.StackOrder
+		sInterval := ClampStackInterval(w.StackInterval)
+		if sid == "" {
+			sOrder = 0
+			sInterval = 0
+		}
 		wmap[w.ID] = ImportedWidget{ID: id, Plugin: w.Plugin}
-		wgs = append(wgs, WidgetInstance{ID: id, Plugin: w.Plugin, Widget: w.Widget, WorkspaceID: nws, Config: cfg, Sort: w.Sort, W: ClampWidgetW(w.W), H: ClampWidgetH(w.H)})
+		wgs = append(wgs, WidgetInstance{
+			ID: id, Plugin: w.Plugin, Widget: w.Widget, WorkspaceID: nws,
+			Config: cfg, Sort: w.Sort, W: ClampWidgetW(w.W), H: ClampWidgetH(w.H),
+			StackID: sid, StackOrder: sOrder, StackInterval: sInterval,
+		})
 	}
 
 	var gone []WidgetRef
@@ -258,6 +283,7 @@ func (s *Store) ImportData(mode string, in Export) (res ImportResult, err error)
 			}
 			s.d.Widgets = tail
 		}
+		s.normalizeStacksLocked()
 		for i := range s.d.Workspaces {
 			if p, _, ok := parsePluginWallpaper(s.d.Workspaces[i].Wallpaper); ok && s.plIndex(p) < 0 {
 				s.d.Workspaces[i].Wallpaper = DefaultWallpaper

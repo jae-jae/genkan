@@ -79,8 +79,12 @@ const DEFS = {
 const CATALOG = ['ssh-resources-demo', 'todo', 'note', 'weather', 'calculator', 'picsum', 'bing-wallpaper', 'hacker-news', 'world-clock', 'pihole', 'countdown', 'rss', 'link-importer', 'any-fetch']
 
 // widget layout fields (PLUGINS.md 11.1): w = 0..6 columns (0 = default by manifest size), h = 0 (auto) or 80..1200 px
+const MAX_STACK_SIZE = 10
+const MIN_STACK_INTERVAL = 3
+const MAX_STACK_INTERVAL = 3600
 const clampW = (v) => Math.min(6, Math.max(0, Math.round(Number(v) || 0)))
 const clampH = (v) => { v = Math.round(Number(v) || 0); return v <= 0 ? 0 : Math.min(1200, Math.max(80, v)) }
+const clampStackInterval = (v) => { v = Math.round(Number(v) || 0); return v <= 0 ? 0 : Math.min(MAX_STACK_INTERVAL, Math.max(MIN_STACK_INTERVAL, v)) }
 
 // ---- generated sources (so "Source" / "Preview" show something realistic) ----
 const en = (v) => (typeof v === 'string' ? v : v?.en ?? Object.values(v || {})[0] ?? '')
@@ -186,7 +190,49 @@ export function createPluginsMock({ send, workspaces, bump }) {
     const sk = pl ? secretKeys(pl, w.widget) : []
     const config = { ...w.config }
     for (const k of sk) delete config[k]
-    return { ...w, config: admin ? { ...config, ...Object.fromEntries(sk.filter((k) => w.config[k]).map((k) => [k, '••••'])) } : config }
+    const out = { ...w, config: admin ? { ...config, ...Object.fromEntries(sk.filter((k) => w.config[k]).map((k) => [k, '••••'])) } : config }
+    if (!out.stack_id) {
+      delete out.stack_id
+      delete out.stack_order
+      delete out.stack_interval
+    } else {
+      if (!out.stack_order) delete out.stack_order
+      if (!out.stack_interval) delete out.stack_interval
+    }
+    return out
+  }
+  const stackMembers = (stackId) =>
+    insts
+      .filter((x) => x.stack_id === stackId)
+      .sort((a, b) => (a.stack_order || 0) - (b.stack_order || 0) || a.sort - b.sort)
+  const clearStackFields = (w) => {
+    w.stack_id = ''
+    w.stack_order = 0
+    w.stack_interval = 0
+  }
+  const normalizeStacks = () => {
+    const byStack = new Map()
+    for (const w of insts) {
+      if (!w.stack_id) continue
+      if (!byStack.has(w.stack_id)) byStack.set(w.stack_id, [])
+      byStack.get(w.stack_id).push(w)
+    }
+    for (const members of byStack.values()) {
+      if (members.length <= 1) {
+        for (const m of members) clearStackFields(m)
+        continue
+      }
+      members.sort((a, b) => (a.stack_order || 0) - (b.stack_order || 0) || a.sort - b.sort)
+      const lead = members[0]
+      const iv = clampStackInterval(lead.stack_interval)
+      members.forEach((m, i) => {
+        m.stack_order = i
+        m.workspace_id = lead.workspace_id
+        m.w = lead.w
+        m.h = lead.h
+        m.stack_interval = iv
+      })
+    }
   }
 
   const svg = (n) => {
@@ -498,6 +544,7 @@ export function createPluginsMock({ send, workspaces, bump }) {
       if (m === 'DELETE') {
         installed.splice(installed.indexOf(pl), 1)
         for (let i = insts.length - 1; i >= 0; i--) if (insts[i].plugin === pl.id) insts.splice(i, 1)
+        normalizeStacks()
         for (const w of workspaces()) if (w.wallpaper.startsWith(`plugin:${pl.id}/`)) w.wallpaper = 'preset:dusk'
         bump()
         return send(res, 200, { ok: true }), true
@@ -507,10 +554,91 @@ export function createPluginsMock({ send, workspaces, bump }) {
       if (!A()) return true
       const pl = installed.find((x) => x.id === body.plugin)
       if (!pl?.widgets?.some((w) => w.id === body.widget)) return send(res, 400, { error: 'unknown widget' }), true
-      const w = { id: id(), plugin: body.plugin, widget: body.widget, workspace_id: body.workspace_id || '', config: body.config || {}, sort: Math.max(-1, ...insts.map((x) => x.sort)) + 1, w: clampW(body.w), h: clampH(body.h) }
+      const stackId = typeof body.stack_id === 'string' ? body.stack_id.trim() : ''
+      const existing = stackId ? stackMembers(stackId) : []
+      if (stackId && existing.length >= MAX_STACK_SIZE) return send(res, 409, { error: `stack cannot exceed ${MAX_STACK_SIZE} widgets` }), true
+      const lead = existing[0]
+      const w = {
+        id: id(),
+        plugin: body.plugin,
+        widget: body.widget,
+        workspace_id: lead ? lead.workspace_id : (body.workspace_id || ''),
+        config: body.config || {},
+        sort: Math.max(-1, ...insts.map((x) => x.sort)) + 1,
+        w: lead ? lead.w : clampW(body.w),
+        h: lead ? lead.h : clampH(body.h),
+        stack_id: stackId,
+        stack_order: stackId ? (body.stack_order !== undefined ? Math.max(0, Math.round(Number(body.stack_order) || 0)) : existing.length) : 0,
+        stack_interval: stackId ? (lead ? lead.stack_interval : clampStackInterval(body.stack_interval)) : 0,
+      }
       for (const k of secretKeys(pl, w.widget)) if (w.config[k] === null) delete w.config[k]
       insts.push(w); bump()
       return send(res, 200, instPub(w, true)), true
+    }
+    if (p === '/api/widgets/stack' && m === 'POST') {
+      if (!A()) return true
+      const sourceId = typeof body.source_id === 'string' ? body.source_id : ''
+      const targetId = typeof body.target_id === 'string' ? body.target_id : ''
+      if (!sourceId || !targetId) return send(res, 400, { error: 'source_id and target_id are required' }), true
+      if (sourceId === targetId) return send(res, 400, { error: 'cannot stack widget with itself' }), true
+      const src = insts.find((x) => x.id === sourceId)
+      const tgt = insts.find((x) => x.id === targetId)
+      if (!src || !tgt) return send(res, 404, { error: 'widget not found' }), true
+      if (src.stack_id && src.stack_id === tgt.stack_id) return send(res, 400, { error: 'widgets are already in the same stack' }), true
+      const tgtMembers = tgt.stack_id ? stackMembers(tgt.stack_id) : [tgt]
+      const srcMembers = src.stack_id ? stackMembers(src.stack_id) : [src]
+      if (tgtMembers.length + srcMembers.length > MAX_STACK_SIZE) return send(res, 409, { error: `stack cannot exceed ${MAX_STACK_SIZE} widgets` }), true
+      const stackId = tgt.stack_id || id()
+      const shared = { workspace_id: tgt.workspace_id, w: tgt.w, h: tgt.h, stack_interval: clampStackInterval(tgt.stack_interval) }
+      const combined = [...tgtMembers, ...srcMembers]
+      combined.forEach((item, idx) => {
+        item.stack_id = stackId
+        item.stack_order = idx
+        item.workspace_id = shared.workspace_id
+        item.w = shared.w
+        item.h = shared.h
+        item.stack_interval = shared.stack_interval
+      })
+      normalizeStacks(); bump()
+      return send(res, 200, { stack_id: stackId, widgets: combined.map((item) => instPub(item, true)) }), true
+    }
+    if ((mm = p.match(/^\/api\/widgets\/stacks\/(\w+)$/)) && m === 'PATCH') {
+      if (!A()) return true
+      const stackId = mm[1]
+      const members = stackMembers(stackId)
+      if (!members.length) return send(res, 404, { error: 'stack not found' }), true
+      if (body.dissolve) {
+        for (const item of members) clearStackFields(item)
+        normalizeStacks(); bump()
+        return send(res, 200, { widgets: members.map((item) => instPub(item, true)) }), true
+      }
+      if (Array.isArray(body.order)) {
+        const byId = new Map(members.map((item) => [item.id, item]))
+        const ordered = []
+        for (const wid of body.order) {
+          const item = byId.get(wid)
+          if (item && !ordered.includes(item)) ordered.push(item)
+        }
+        for (const item of members) if (!ordered.includes(item)) ordered.push(item)
+        ordered.forEach((item, idx) => { item.stack_order = idx })
+      }
+      const nextInterval = body.interval !== undefined ? clampStackInterval(body.interval) : undefined
+      const nextW = body.w !== undefined ? clampW(body.w) : undefined
+      const nextH = body.h !== undefined ? clampH(body.h) : undefined
+      const nextWs = body.workspace_id !== undefined ? body.workspace_id : undefined
+      for (const item of members) {
+        if (nextInterval !== undefined) item.stack_interval = nextInterval
+        if (nextW !== undefined) item.w = nextW
+        if (nextH !== undefined) item.h = nextH
+        if (nextWs !== undefined) item.workspace_id = nextWs
+      }
+      if (body.remove_id) {
+        const rem = members.find((item) => item.id === body.remove_id)
+        if (!rem) return send(res, 404, { error: 'widget not in stack' }), true
+        clearStackFields(rem)
+      }
+      normalizeStacks(); bump()
+      return send(res, 200, { widgets: members.map((item) => instPub(item, true)) }), true
     }
     if (p === '/api/widgets/reorder' && m === 'POST') { if (!A()) return true; body.ids.forEach((i, k) => { const w = insts.find((x) => x.id === i); if (w) w.sort = k }); bump(); return send(res, 200, { ok: true }), true }
     if ((mm = p.match(/^\/api\/widgets\/(\w+)(?:\/(data|action))?$/))) {
@@ -531,17 +659,36 @@ export function createPluginsMock({ send, workspaces, bump }) {
       }
       if (m === 'PATCH') {
         const pl = installed.find((x) => x.id === w.plugin)
-        if (body.workspace_id !== undefined) w.workspace_id = body.workspace_id
+        if (body.stack_id !== undefined) {
+          const nextStack = typeof body.stack_id === 'string' ? body.stack_id.trim() : ''
+          if (!nextStack) clearStackFields(w)
+          else if (nextStack !== w.stack_id) {
+            const existing = stackMembers(nextStack)
+            if (existing.length >= MAX_STACK_SIZE) return send(res, 409, { error: `stack cannot exceed ${MAX_STACK_SIZE} widgets` }), true
+            w.stack_id = nextStack
+            if (existing.length) {
+              w.workspace_id = existing[0].workspace_id
+              w.w = existing[0].w
+              w.h = existing[0].h
+              w.stack_interval = existing[0].stack_interval
+            }
+            if (body.stack_order === undefined) w.stack_order = existing.length
+          }
+        }
+        if (body.stack_order !== undefined && w.stack_id) w.stack_order = Math.max(0, Math.round(Number(body.stack_order) || 0))
         if (body.sort !== undefined) w.sort = body.sort
-        if (body.w !== undefined) w.w = clampW(body.w)
-        if (body.h !== undefined) w.h = clampH(body.h)
+        const peers = w.stack_id ? stackMembers(w.stack_id) : [w]
+        if (body.workspace_id !== undefined) for (const item of peers) item.workspace_id = body.workspace_id
+        if (body.w !== undefined) { const nw = clampW(body.w); for (const item of peers) item.w = nw }
+        if (body.h !== undefined) { const nh = clampH(body.h); for (const item of peers) item.h = nh }
+        if (body.stack_interval !== undefined && w.stack_id) { const niv = clampStackInterval(body.stack_interval); for (const item of peers) item.stack_interval = niv }
         if (body.config) {
           const sk = pl ? secretKeys(pl, w.widget) : []
           for (const [k, v] of Object.entries(body.config)) { if (sk.includes(k)) { if (v === null) delete w.config[k]; else if (v !== '') w.config[k] = v } else w.config[k] = v }
         }
-        bump(); return send(res, 200, instPub(w, true)), true
+        normalizeStacks(); bump(); return send(res, 200, instPub(w, true)), true
       }
-      if (m === 'DELETE') { insts.splice(insts.indexOf(w), 1); bump(); return send(res, 200, { ok: true }), true }
+      if (m === 'DELETE') { insts.splice(insts.indexOf(w), 1); normalizeStacks(); bump(); return send(res, 200, { ok: true }), true }
     }
     return false
   }

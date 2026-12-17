@@ -823,3 +823,48 @@ const items = genkan.html.select(pageHtml, ".titleline > a", { base: "https://ne
 网络合计可能重复计算 bridge/veth/物理接口中的同一流量；首版不支持网卡筛选、其他挂载点或非 Linux 系统。计数缺失/不合法会报错，不伪造为零。
 
 错误为固定代码：`SSH_CONFIG`、`SSH_FINGERPRINT`、`SSH_CREDENTIALS`、`SSH_KEY`、`SSH_KEY_COST`、`SSH_HOST_KEY`、`SSH_HANDSHAKE`、`SSH_CONNECT`、`SSH_TIMEOUT`、`SSH_SESSION`、`SSH_COLLECT`、`SSH_DATA`、`SSH_OUTPUT`、`SSH_LIMIT`。无权限和安装期调用有明确错误。插件应自行用 `ctx.t` 翻译，且不可把凭据写入视图或缓存。
+
+## 18. 小组件堆叠（Widget Stacking）
+
+将多个小组件合并到同一个网格单元内，以轮播方式共享空间与尺寸，减少桌面占用。
+
+### 18.1 数据模型与不变量（增量扩展，`SchemaVersion` 保持 2）
+
+`WidgetInstance` 新增三个可选字段（JSON `omitempty`，独立小组件或默认值 0 时省略）：
+- `stack_id?: string`：堆叠组 ID，非空表示属于同一堆叠；为空表示独立小组件。
+- `stack_order?: number`：堆叠内的 0-based 页签顺序。
+- `stack_interval?: number`：自动轮播间隔（秒）；`0` 表示关闭，非 0 钳制在 `3..3600`。
+
+不变量：
+- 单堆叠上限 `MaxStackSize = 10`；轮播间隔范围 `MinStackInterval = 3`、`MaxStackInterval = 3600`（或 `0` 关闭）。
+- 任意有效堆叠始终至少包含 **2** 个成员；当删除、卸载插件或移出成员导致堆叠剩余 `<= 1` 个成员时，服务端自动解散该堆叠（剩余成员清空 `stack_id = ""`、`stack_order = 0`、`stack_interval = 0`）。
+- 同一堆叠内所有成员共享相同的 `workspace_id`、`w`、`h` 与 `stack_interval`。
+- 旧数据加载保持向后兼容（缺省视为独立小组件）。`GET /api/export` 与 `POST /api/import` 保留堆叠字段与成员顺序并在导入时做校验与归一化（`merge` 模式按组生成新 `stack_id`，避免与现有堆叠冲突）。
+
+### 18.2 REST API
+
+均需管理员权限与 CSRF 头（`X-Requested-With: genkan`，Bearer Token 免）：
+
+- **`POST /api/widgets/stack`**：请求 `{ "source_id": "<widgetId>", "target_id": "<widgetId>" }`。
+  - 将 `source`（或其所在整组堆叠）追加合并到 `target`（或其所在堆叠）末尾；合并后全体采用 `target` 的 `workspace_id`、`w`、`h` 与 `stack_interval`。
+  - 校验：自身合并或已在同一堆叠返回 `400`；任一 ID 不存在返回 `404`；合并后超过 10 个成员返回 `409`。
+  - 响应 `200`：`{ "stack_id": "...", "widgets": [WidgetInstance...] }`。
+- **`PATCH /api/widgets/stacks/{stackId}`**：请求字段均可选：`{ "order": ["id1","id2"], "interval": 10, "w": 4, "h": 240, "workspace_id": "...", "remove_id": "id2", "dissolve": false }`。
+  - `order` 重排成员的 `stack_order`；`interval`/`w`/`h`/`workspace_id` 同步应用到全体成员；`remove_id` 移出单个成员（剩余 `<= 1` 时自动解散）；`dissolve: true` 解散整个堆叠。
+  - 响应 `200`：`{ "widgets": [WidgetInstance...] }`。
+- **`POST /api/widgets` 与 `PATCH /api/widgets/{id}`**：支持可选 `stack_id`、`stack_order`、`stack_interval`。对已堆叠小组件修改 `w`、`h`、`workspace_id` 或 `stack_interval` 时自动同步同堆叠所有成员；将 `stack_id` 置空即退出堆叠并在需要时触发自动解散。
+- **`DELETE /api/widgets/{id}` 与 `DELETE /api/plugins/{id}`**：移除实例后检查受影响堆叠，若仅剩 1 个成员则自动解散。
+
+### 18.3 前端交互与行为约定
+
+- **拖拽合并与排序**：编辑模式下，将小组件拖到另一个小组件（或堆叠）的**中心 50% 区域**（横向与纵向 `25%..75%`）时显示合并高亮（`.wgi[data-stack-target="1"]`），松手调用 `POST /api/widgets/stack`；落在外侧 `25%` 边缘区域仍按原有规则执行重排，不触发堆叠。
+- **轮播切换（管理员与访客均可用）**：
+  - 堆叠单元为 `.wgi.wgi-stack[data-testid="widget-stack"]`（带 `role="region"`、`aria-roledescription="carousel"`、`data-wid`、`data-stack-id`、`data-index`、`data-count`、`data-interval`、`data-w`、`data-h`）。
+  - 支持底部指示点（`widget-stack-dots` / `widget-stack-dot`）、焦点在堆叠内时的键盘 `ArrowLeft` / `ArrowRight`，以及水平指针滑动（滑动手势结束时抑制意外点击内部链接）。
+- **自动轮播**：当 `stack_interval >= 3` 时按设定秒数自动切换到下一张；鼠标悬停、焦点停留或处于编辑模式时自动暂停，离开后恢复。
+- **懒加载与缓存**：初始渲染仅请求当前激活页签的 `GET /api/widgets/{id}/data`；隐藏页签保持未加载状态，直到首次切入时才发起请求，切回已加载页签直接复用本地缓存视图（不重复显示骨架屏）。
+- **编辑、右键菜单与管理弹窗**：
+  - 编辑模式下，堆叠卡片工具栏针对当前激活页签提供 `widget-edit-<activeId>`、`widget-more-<activeId>`、`widget-delete-<activeId>`、`widget-grip-<activeId>`，同时提供堆叠管理按钮 `widget-stack-manage-<stackId>` 与共享缩放手柄 `widget-resize-<stackId>`（缩放会同步更新整个堆叠的 `w`/`h`）。
+  - 独立卡片右键菜单新增“加入堆叠”（`ctx-widget-stack-join`，当存在其他可见卡片/堆叠时出现），打开 `widget-stack-join-modal` 选择目标；堆叠卡片右键菜单包含“管理堆叠”（`ctx-widget-stack-manage`）、“从堆叠移出”（`ctx-widget-stack-remove`）与“解散堆叠”（`ctx-widget-stack-dissolve`）。
+  - 管理弹窗（`widget-stack-modal`）支持上下调整顺序、单独移出、设置自动轮播间隔（`0` / `5` / `10` / `15` / `30` / `60` 秒）以及一键解散堆叠。
+  - 访客模式（`guest_access: true`）可点击按钮/指示点、使用键盘或滑动切换页签，但看不到任何编辑、加入或管理控件。

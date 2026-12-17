@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jae-jae/genkan/internal/plugin"
+	"github.com/jae-jae/genkan/internal/store"
 )
 
 // Plugins exposes the plugin manager (tests and shutdown hooks).
@@ -36,6 +37,8 @@ func (s *Server) pluginRoutes() {
 
 	m.HandleFunc("POST /api/widgets", s.guard(permAdmin, s.handleWidgetCreate))
 	m.HandleFunc("POST /api/widgets/reorder", s.guard(permAdmin, s.handleWidgetReorder))
+	m.HandleFunc("POST /api/widgets/stack", s.guard(permAdmin, s.handleWidgetStack))
+	m.HandleFunc("PATCH /api/widgets/stacks/{stackId}", s.guard(permAdmin, s.handleWidgetStackUpdate))
 	m.HandleFunc("PATCH /api/widgets/{id}", s.guard(permAdmin, s.handleWidgetUpdate))
 	m.HandleFunc("DELETE /api/widgets/{id}", s.guard(permAdmin, s.handleWidgetDelete))
 	m.HandleFunc("GET /api/widgets/{id}/data", s.guard(permRead, s.handleWidgetData))
@@ -302,6 +305,39 @@ func (s *Server) handleWidgetReorder(w http.ResponseWriter, r *http.Request, _ R
 		return
 	}
 	writeOK(w)
+}
+
+func (s *Server) handleWidgetStack(w http.ResponseWriter, r *http.Request, _ Role) {
+	var req struct {
+		SourceID string `json:"source_id"`
+		TargetID string `json:"target_id"`
+	}
+	if !readJSON(w, r, &req, maxJSONBody) {
+		return
+	}
+	if req.SourceID == "" || req.TargetID == "" {
+		writeErr(w, http.StatusBadRequest, "source_id and target_id are required")
+		return
+	}
+	stackID, widgets, err := s.plugins.StackWidgets(req.SourceID, req.TargetID)
+	if err != nil {
+		failPlugin(w, err)
+		return
+	}
+	writeJSON(w, r, http.StatusOK, map[string]any{"stack_id": stackID, "widgets": widgets})
+}
+
+func (s *Server) handleWidgetStackUpdate(w http.ResponseWriter, r *http.Request, _ Role) {
+	var p store.WidgetStackPatch
+	if !readJSON(w, r, &p, maxJSONBody) {
+		return
+	}
+	widgets, err := s.plugins.UpdateStack(r.PathValue("stackId"), p)
+	if err != nil {
+		failPlugin(w, err)
+		return
+	}
+	writeJSON(w, r, http.StatusOK, map[string]any{"widgets": widgets})
 }
 
 func (s *Server) handleWidgetData(w http.ResponseWriter, r *http.Request, role Role) {

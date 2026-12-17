@@ -135,6 +135,9 @@ func (s *Store) normalize() bool {
 			d.Widgets[i].Config = map[string]any{}
 		}
 	}
+	if s.normalizeStacksLocked() {
+		changed = true
+	}
 	if d.Schema != SchemaVersion {
 		d.Schema = SchemaVersion
 		changed = true

@@ -277,7 +277,7 @@ test.describe('widget layout (masonry, drag, resize, context menu)', () => {
     await expect(menu).toBeVisible()
     await expect(page.getByTestId('ctx-menu-page')).toHaveCount(0)
     const ids = await menu.locator('[role^="menuitem"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))
-    expect(ids).toEqual(['ctx-widget-refresh', 'ctx-widget-config', 'ctx-widget-size-s', 'ctx-widget-size-m', 'ctx-widget-size-l', 'ctx-widget-size-full', 'ctx-widget-height-auto', 'ctx-widget-scope-ws', 'ctx-widget-scope-all', 'ctx-widget-delete'])
+    expect(ids).toEqual(['ctx-widget-refresh', 'ctx-widget-config', 'ctx-widget-stack-join', 'ctx-widget-size-s', 'ctx-widget-size-m', 'ctx-widget-size-l', 'ctx-widget-size-full', 'ctx-widget-height-auto', 'ctx-widget-scope-ws', 'ctx-widget-scope-all', 'ctx-widget-delete'])
     // countdown is size s -> 2 columns -> "small" checked; h = 200 -> auto height not checked; scope: all workspaces
     await expect(page.getByTestId('ctx-widget-size-s')).toHaveAttribute('aria-checked', 'true')
     await expect(page.getByTestId('ctx-widget-height-auto')).toHaveAttribute('aria-checked', 'false')

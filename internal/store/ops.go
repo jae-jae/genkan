@@ -269,6 +269,7 @@ func (s *Store) DeleteWorkspace(id string) error {
 			}
 		}
 		s.d.Widgets = ws
+		s.normalizeStacksLocked()
 		return true, nil
 	})
 	if err == nil {

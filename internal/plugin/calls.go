@@ -100,15 +100,18 @@ func (m *Manager) ready(id string) (*entry, store.Plugin, error) {
 
 // WidgetOut is WidgetInstance as sent to browsers.
 type WidgetOut struct {
-	ID          string         `json:"id"`
-	Plugin      string         `json:"plugin"`
-	Widget      string         `json:"widget"`
-	WorkspaceID string         `json:"workspace_id"`
-	Config      map[string]any `json:"config"`
-	Sort        int            `json:"sort"`
-	W           int            `json:"w"`
-	H           int            `json:"h"`
-	SecretsSet  []string       `json:"secrets_set,omitempty"`
+	ID            string         `json:"id"`
+	Plugin        string         `json:"plugin"`
+	Widget        string         `json:"widget"`
+	WorkspaceID   string         `json:"workspace_id"`
+	Config        map[string]any `json:"config"`
+	Sort          int            `json:"sort"`
+	W             int            `json:"w"`
+	H             int            `json:"h"`
+	StackID       string         `json:"stack_id,omitempty"`
+	StackOrder    int            `json:"stack_order,omitempty"`
+	StackInterval int            `json:"stack_interval,omitempty"`
+	SecretsSet    []string       `json:"secrets_set,omitempty"`
 }
 
 // Present converts widget instances for a browser: secret values are blanked
@@ -124,7 +127,12 @@ func (m *Manager) Present(ws []store.WidgetInstance, admin bool) []WidgetOut {
 			}
 			schemas[w.Plugin] = e
 		}
-		o := WidgetOut{ID: w.ID, Plugin: w.Plugin, Widget: w.Widget, WorkspaceID: w.WorkspaceID, Sort: w.Sort, W: w.W, H: w.H, Config: map[string]any{}}
+		o := WidgetOut{
+			ID: w.ID, Plugin: w.Plugin, Widget: w.Widget, WorkspaceID: w.WorkspaceID,
+			Sort: w.Sort, W: w.W, H: w.H,
+			StackID: w.StackID, StackOrder: w.StackOrder, StackInterval: w.StackInterval,
+			Config: map[string]any{},
+		}
 		if e != nil && e.man != nil {
 			if d := e.man.widget(w.Widget); d != nil {
 				var set []string
@@ -147,6 +155,7 @@ type WidgetAdd struct {
 	Config      map[string]any `json:"config"`
 	W           int            `json:"w"` // columns 0..6 (clamped)
 	H           int            `json:"h"` // pixels, 0 = auto, else 80..1200 (clamped)
+	StackID     string         `json:"stack_id,omitempty"`
 	Lang        string         `json:"-"` // language of error messages
 }
 
@@ -175,7 +184,7 @@ func (m *Manager) AddWidget(in WidgetAdd) (WidgetOut, error) {
 	if err != nil {
 		return WidgetOut{}, invalidf("%v", err)
 	}
-	w, err := m.st.CreateWidget(store.WidgetInput{Plugin: in.Plugin, Widget: in.Widget, WorkspaceID: in.WorkspaceID, Config: cfg, W: in.W, H: in.H})
+	w, err := m.st.CreateWidget(store.WidgetInput{Plugin: in.Plugin, Widget: in.Widget, WorkspaceID: in.WorkspaceID, Config: cfg, W: in.W, H: in.H, StackID: in.StackID})
 	if err != nil {
 		return WidgetOut{}, err
 	}
@@ -184,13 +193,16 @@ func (m *Manager) AddWidget(in WidgetAdd) (WidgetOut, error) {
 
 // WidgetPatch is the body of PATCH /api/widgets/{id}. Merge makes Config a partial update.
 type WidgetPatch struct {
-	WorkspaceID *string        `json:"workspace_id"`
-	Config      map[string]any `json:"config"`
-	Sort        *int           `json:"sort"`
-	W           *int           `json:"w"`
-	H           *int           `json:"h"`
-	Merge       bool           `json:"-"`
-	Lang        string         `json:"-"` // language of error messages
+	WorkspaceID   *string        `json:"workspace_id"`
+	Config        map[string]any `json:"config"`
+	Sort          *int           `json:"sort"`
+	W             *int           `json:"w"`
+	H             *int           `json:"h"`
+	StackID       *string        `json:"stack_id"`
+	StackOrder    *int           `json:"stack_order"`
+	StackInterval *int           `json:"stack_interval"`
+	Merge         bool           `json:"-"`
+	Lang          string         `json:"-"` // language of error messages
 }
 
 func (m *Manager) UpdateWidget(id string, p WidgetPatch) (WidgetOut, error) {
@@ -198,7 +210,10 @@ func (m *Manager) UpdateWidget(id string, p WidgetPatch) (WidgetOut, error) {
 	if !ok {
 		return WidgetOut{}, notFoundf("widget not found: %s", id)
 	}
-	sp := store.WidgetPatch{WorkspaceID: p.WorkspaceID, Sort: p.Sort, W: p.W, H: p.H}
+	sp := store.WidgetPatch{
+		WorkspaceID: p.WorkspaceID, Sort: p.Sort, W: p.W, H: p.H,
+		StackID: p.StackID, StackOrder: p.StackOrder, StackInterval: p.StackInterval,
+	}
 	if p.Config != nil {
 		_, d, err := m.widgetDecl(w.Plugin, w.Widget)
 		if err != nil {
@@ -242,6 +257,24 @@ func (m *Manager) DeleteWidget(id string) error {
 }
 
 func (m *Manager) ReorderWidgets(ids []string) error { return m.st.ReorderWidgets(ids) }
+
+// StackWidgets stacks sourceID (or its stack) onto targetID (or its stack).
+func (m *Manager) StackWidgets(sourceID, targetID string) (string, []WidgetOut, error) {
+	stackID, ws, err := m.st.StackWidgets(sourceID, targetID)
+	if err != nil {
+		return "", nil, err
+	}
+	return stackID, m.Present(ws, true), nil
+}
+
+// UpdateStack updates a widget stack's layout, order, interval, membership, or dissolves it.
+func (m *Manager) UpdateStack(stackID string, p store.WidgetStackPatch) ([]WidgetOut, error) {
+	ws, err := m.st.UpdateStack(stackID, p)
+	if err != nil {
+		return nil, err
+	}
+	return m.Present(ws, true), nil
+}
 
 // WidgetData is the response of GET /api/widgets/{id}/data. Times are Unix milliseconds.
 type WidgetData struct {

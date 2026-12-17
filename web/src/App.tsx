@@ -61,7 +61,7 @@ function useSwipe() {
     let ok = false
     const start = (e: TouchEvent) => {
       const tg = e.target as HTMLElement
-      ok = e.touches.length === 1 && !editMode.value && !modal.value && !!tg.closest('.page') && !tg.closest('input,.results,.menu,.ctx')
+      ok = e.touches.length === 1 && !editMode.value && !modal.value && !!tg.closest('.page') && !tg.closest('input,.results,.menu,.ctx,.wg-stack')
       sx = e.touches[0].clientX
       sy = e.touches[0].clientY
     }
@@ -113,7 +113,7 @@ function ModalHost() {
     case 'confirm':
       return <ConfirmModal state={m} />
     case 'widget':
-      return <WidgetModalHost key={m.id || 'new'} state={m} />
+      return <WidgetModalHost key={m.stackId || m.joinId || m.id || 'new'} state={m} />
     case 'plugin-perm':
       return <PermModalHost state={m} />
     case 'update':

@@ -37,7 +37,7 @@ export type ModalState =
   | { kind: 'workspace'; id?: string }
   | { kind: 'category'; id?: string; workspace_id: string }
   | { kind: 'settings'; tab?: string }
-  | { kind: 'widget'; id?: string }
+  | { kind: 'widget'; id?: string; stackId?: string; joinId?: string }
   | { kind: 'update' }
   | { kind: 'plugin-perm'; plugin: PluginInfo; fresh: boolean }
   // other plugin dialogs reuse this kind: it is the one App.tsx already renders (via the lazy Plugins chunk)

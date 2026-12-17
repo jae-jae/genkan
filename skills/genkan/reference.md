@@ -511,7 +511,7 @@ gk POST /api/plugins/world-clock/test '{"hook":"widget","config":{"zones":"Asia/
 
 ### POST /api/widgets
 
-Places a widget instance. Body: `{"plugin":"weather","widget":"current","workspace_id":"","config":{...},"w":0,"h":0}` (`workspace_id` empty = shown in every workspace; `config` follows the widget's schema). Optional layout: `w` is the width in columns of a 6-column grid (integer 0-6, `0` = default from the manifest size: s=2, m=4, l=6), `h` the height in pixels (`0` = automatic by content, otherwise 80-1200); out-of-range values are clamped. Response: `{id, plugin, widget, workspace_id, config, sort, w, h, secrets_set?}` (secret values blanked).
+Places a widget instance. Body: `{"plugin":"weather","widget":"current","workspace_id":"","config":{...},"w":0,"h":0,"stack_id":"","stack_order":0,"stack_interval":0}` (`workspace_id` empty = shown in every workspace; `config` follows the widget's schema). Optional layout: `w` is the width in columns of a 6-column grid (integer 0-6, `0` = default from the manifest size: s=2, m=4, l=6), `h` the height in pixels (`0` = automatic by content, otherwise 80-1200); out-of-range values are clamped. Optional stacking fields (omitted when standalone / 0): `stack_id` (shared stack ID; max 10 per stack, 409 if full), `stack_order` (0-based slide order), `stack_interval` (autoplay seconds: `0` = off, otherwise clamped to `3`-`3600`). If `stack_id` matches an existing stack, the widget adopts the stack's `workspace_id`, `w`, `h` and `stack_interval`. Response: `{id, plugin, widget, workspace_id, config, sort, w, h, stack_id?, stack_order?, stack_interval?, secrets_set?}` (secret values blanked).
 
 ```bash
 gk POST /api/plugins '{"catalog":"world-clock"}' > /dev/null
@@ -520,10 +520,28 @@ W=$(gk POST /api/widgets '{"plugin":"world-clock","widget":"clock","config":{"zo
 
 ### PATCH /api/widgets/{id}
 
-Body: any of `workspace_id`, `sort`, `w`, `h` (layout, see POST /api/widgets), `config` (replaces the instance config; secrets: `""` keeps, `null` clears). Response: the instance.
+Body: any of `workspace_id`, `sort`, `w`, `h` (layout, see POST /api/widgets), `stack_id`, `stack_order`, `stack_interval`, `config` (replaces the instance config; secrets: `""` keeps, `null` clears). Patching `w`, `h`, `workspace_id` or `stack_interval` on a stacked widget syncs all members of that stack; setting `stack_id` to `""` unstacks the widget (auto-dissolving the remaining stack if only 1 member is left). Response: the instance.
 
 ```bash
 gk PATCH /api/widgets/$W '{"config":{"zones":"UTC, Europe/Berlin"}}' | jq .config
+```
+
+### POST /api/widgets/stack
+
+Stacks two widgets (or merges two stacks) together. Body: `{"source_id":"<widgetId>","target_id":"<widgetId>"}`. Merges `source` (or its entire stack) onto the end of `target` (or its stack); all members adopt `target`'s `workspace_id`, `w`, `h` and `stack_interval`. Stacks hold at most 10 widgets (`409` if exceeded, `400` if self or already in the same stack, `404` if either id is missing). Response: `{"stack_id":"...","widgets":[...]}`.
+
+```bash
+W2=$(gk POST /api/widgets '{"plugin":"world-clock","widget":"clock","config":{"zones":"America/New_York"}}' | jq -r .id)
+STACK=$(gk POST /api/widgets/stack "$(jq -n --arg s "$W2" --arg t "$W" '{source_id:$s,target_id:$t}')" | jq -r .stack_id)
+```
+
+### PATCH /api/widgets/stacks/{stackId}
+
+Updates a widget stack. Body (all optional): `{"order":["id1","id2"],"interval":10,"w":4,"h":240,"workspace_id":"...","remove_id":"id2","dissolve":false}`. `interval` is clamped to `0` (off) or `3`-`3600` seconds; `w` / `h` / `workspace_id` / `interval` apply to all members. `remove_id` unstacks one widget (auto-dissolving the stack if `<= 1` remains); `dissolve:true` unstacks all members. Response: `{"widgets":[...]}`.
+
+```bash
+gk PATCH /api/widgets/stacks/$STACK '{"interval":15}' | jq '.widgets[] | {id, stack_order, stack_interval}'
+gk PATCH /api/widgets/stacks/$STACK '{"dissolve":true}' | jq '.widgets[] | {id, stack_id}'
 ```
 
 ### POST /api/widgets/reorder
@@ -552,10 +570,11 @@ gk POST /api/widgets/$W/action '{"action":"noop"}'   # 400 unless the plugin exp
 
 ### DELETE /api/widgets/{id}
 
-Removes the instance. Response: `{"ok":true}`.
+Removes the instance. If it belonged to a stack and only 1 member remains, that stack auto-dissolves. Response: `{"ok":true}`.
 
 ```bash
 gk DELETE /api/widgets/$W
+gk DELETE /api/widgets/$W2
 ```
 
 ### GET /api/plugins/search

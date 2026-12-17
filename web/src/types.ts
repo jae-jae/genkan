@@ -147,6 +147,12 @@ export interface WidgetInstance {
   w?: number
   /** fixed height in px (80-1200); 0 / absent = auto (content height) */
   h?: number
+  /** shared ID for stacked widgets (empty = standalone) */
+  stack_id?: string
+  /** 0-based slide order inside the stack */
+  stack_order?: number
+  /** autoplay interval in seconds (0 = off, or 3..3600) */
+  stack_interval?: number
 }
 export interface PluginLog {
   ts: string | number

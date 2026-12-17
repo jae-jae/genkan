@@ -13,6 +13,7 @@ import type { ActionResult, Block, PluginInfo, PluginWidgetDef, StatBlock, Widge
 import { arr, httpUrl, imgSrc, InputBlock, ListBlock, MarkdownBlock, str, wIcon, type Ctx } from './WidgetBlocks'
 import { WidgetPicker } from './WidgetPicker'
 import { HtmlBlock, IframeBlock, MediaBlock, Slideshow } from './WidgetMedia'
+import { StackJoinModal, StackManageModal, WidgetStack } from './WidgetStack'
 
 const nums = (v: unknown, max = 60): number[] => arr<unknown>(v, max).map(Number).filter(Number.isFinite)
 
@@ -224,18 +225,37 @@ interface DataState {
   loading: boolean
 }
 
-function useWidgetData(inst: WidgetInstance, refreshSec: number, active: boolean) {
-  const [st, setSt] = useState<DataState>({ loading: true })
-  const reload = useRef<(force: boolean) => void>(() => {})
-  const stamp = useRef(0) // bumped when an action hands back a fresh view: an older fetch still in flight must not overwrite it
+export type DataMode = 'active' | 'preload' | 'idle'
+const dataCache = new Map<string, { cfgKey: string; view: WidgetView; at: number }>()
+
+export function getCachedView(id: string): WidgetView | undefined {
+  return dataCache.get(id)?.view
+}
+
+export function useWidgetData(inst: WidgetInstance, refreshSec: number, active: boolean, mode: DataMode = 'active') {
   const lg = lang.value // a language switch refetches (the server renders the text in the request language)
   const cfgKey = inst.plugin + '/' + inst.widget + lg + JSON.stringify(inst.config || {})
+  const hit = dataCache.get(inst.id)
+  const cached = hit && hit.cfgKey === cfgKey ? hit : undefined
+
+  const [st, setSt] = useState<DataState>(() => (cached ? { view: cached.view, loading: false } : { loading: mode === 'active' }))
+  const reload = useRef<(force: boolean) => void>(() => {})
+  const stamp = useRef(0) // bumped when an action hands back a fresh view: an older fetch still in flight must not overwrite it
+
   useEffect(() => {
     if (!active) return
     const every = Math.max(30, refreshSec || 300) * 1000
+    const curHit = dataCache.get(inst.id)
+    const curCached = curHit && curHit.cfgKey === cfgKey ? curHit : undefined
+
+    if (mode === 'idle') {
+      if (curCached) setSt({ view: curCached.view, loading: false })
+      return
+    }
+
     let dead = false
     let timer = 0
-    let last = 0
+    let last = curCached ? curCached.at : 0
     let inflight = false
     const run = async (force: boolean) => {
       clearTimeout(timer)
@@ -245,15 +265,17 @@ function useWidgetData(inst: WidgetInstance, refreshSec: number, active: boolean
       try {
         const d = await get<WidgetData>(`/api/widgets/${inst.id}/data${force && isAdmin.value ? '?force=1' : ''}`, { 'Accept-Language': lang.value })
         if (dead || mine !== stamp.current) return
+        const nv = d.view || {}
         last = Date.now()
-        setSt({ view: d.view || {}, loading: false })
+        dataCache.set(inst.id, { cfgKey, view: nv, at: last })
+        setSt({ view: nv, loading: false })
       } catch (e: any) {
         if (dead) return
         setSt((s) => ({ view: s.view, err: e?.message || t('err.generic'), loading: false }))
       } finally {
         inflight = false
       }
-      if (!dead) timer = window.setTimeout(tick, every)
+      if (!dead && mode === 'active') timer = window.setTimeout(tick, every)
     }
     // paused while the tab is hidden: the timer just stops, and coming back refetches if the data is stale
     const tick = () => {
@@ -263,19 +285,36 @@ function useWidgetData(inst: WidgetInstance, refreshSec: number, active: boolean
       if (!document.hidden && Date.now() - last >= every - 1000) run(false)
     }
     reload.current = run
+
+    if (mode === 'preload') {
+      if (!curCached || Date.now() - curCached.at >= every - 1000) run(false)
+      else setSt({ view: curCached.view, loading: false })
+      return () => {
+        dead = true
+      }
+    }
+
     document.addEventListener('visibilitychange', onVis)
-    run(false)
+    if (curCached && Date.now() - curCached.at < every - 1000) {
+      setSt({ view: curCached.view, loading: false })
+      timer = window.setTimeout(tick, Math.max(1000, every - (Date.now() - curCached.at)))
+    } else {
+      if (curCached) setSt({ view: curCached.view, loading: false })
+      else setSt({ loading: true })
+      run(false)
+    }
     return () => {
       dead = true
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVis)
     }
-  }, [cfgKey, active, refreshSec])
+  }, [cfgKey, active, refreshSec, mode])
   return {
     st,
     reload: (force: boolean) => reload.current(force),
     setView: (view: WidgetView) => {
       stamp.current++
+      dataCache.set(inst.id, { cfgKey, view, at: Date.now() })
       setSt({ view, loading: false })
     },
   }
@@ -289,9 +328,13 @@ const DEF_W: Record<string, number> = { s: 2, m: 4, l: 6 }
 const H_MIN = 80
 const H_MAX = 1200
 const H_STEP = 8
-const effW = (w: number | undefined, size: string) => (w && w > 0 ? Math.min(6, Math.round(w)) : DEF_W[size] || 3)
+export function effW(w: number | undefined, size: string) {
+  return w && w > 0 ? Math.min(6, Math.round(w)) : DEF_W[size] || 3
+}
 /** column spans at the three grid densities (6 / 4 / 2 columns; one column is always span 1) */
-const cellVars = (w6: number) => ({ '--c6': String(w6), '--c4': String(Math.ceil((w6 * 4) / 6)), '--c2': String(Math.ceil((w6 * 2) / 6)) })
+export function cellVars(w6: number) {
+  return { '--c6': String(w6), '--c4': String(Math.ceil((w6 * 4) / 6)), '--c2': String(Math.ceil((w6 * 2) / 6)) }
+}
 /** columns the grid has right now (6 / 4 / 2 / 1) */
 const gridCols = (area: HTMLElement) => Math.max(1, getComputedStyle(area).gridTemplateColumns.split(' ').length)
 /** the `w` (of 6) to store for a width of `n` columns of a `cols`-column grid */
@@ -299,7 +342,7 @@ const toW = (n: number, cols: number) => (n >= cols ? 6 : Math.floor(((n - 1) * 
 const snapH = (h: number) => Math.min(H_MAX, Math.max(H_MIN, Math.round(h / H_STEP) * H_STEP))
 
 /** Keeps `--r` (the cell's row span) in sync with its rendered height. */
-function useRows(ref: { current: HTMLElement | null }) {
+export function useRows(ref: { current: HTMLElement | null }) {
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
@@ -314,7 +357,54 @@ function useRows(ref: { current: HTMLElement | null }) {
 
 const liveMsg = signal('')
 
+export type GridUnit =
+  | { kind: 'single'; inst: WidgetInstance; minSort: number }
+  | { kind: 'stack'; stackId: string; lead: WidgetInstance; items: WidgetInstance[]; minSort: number }
+
+export function unitKey(u: GridUnit): string {
+  return u.kind === 'stack' ? u.lead.id : u.inst.id
+}
+
+export function stackTotalCount(stackId: string): number {
+  return widgets.value.filter((w) => w.stack_id === stackId).length
+}
+
+export function groupWidgetUnits(shown: WidgetInstance[]): GridUnit[] {
+  const buckets = new Map<string, WidgetInstance[]>()
+  for (const w of shown) {
+    if (!w.stack_id) continue
+    const list = buckets.get(w.stack_id)
+    if (list) list.push(w)
+    else buckets.set(w.stack_id, [w])
+  }
+  const units: GridUnit[] = []
+  const stacked = new Set<string>()
+  for (const [stackId, list] of buckets) {
+    if (list.length >= 2) {
+      const items = list.slice().sort((a, b) => (a.stack_order || 0) - (b.stack_order || 0) || a.sort - b.sort)
+      for (const it of items) stacked.add(it.id)
+      units.push({
+        kind: 'stack',
+        stackId,
+        lead: items[0],
+        items,
+        minSort: Math.min(...items.map((x) => x.sort)),
+      })
+    }
+  }
+  for (const w of shown) {
+    if (!stacked.has(w.id)) units.push({ kind: 'single', inst: w, minSort: w.sort })
+  }
+  return units.sort((a, b) => a.minSort - b.minSort)
+}
+
 // ---------- persistence ----------
+function mergeWidgets(updated: WidgetInstance[] | undefined) {
+  if (!updated?.length) return
+  const by = new Map(updated.map((w) => [w.id, w]))
+  widgets.value = widgets.value.map((w) => by.get(w.id) || w)
+}
+
 async function patchWidget(id: string, body: { w?: number; h?: number; workspace_id?: string }) {
   widgets.value = widgets.value.map((x) => (x.id === id ? { ...x, ...body } : x))
   try {
@@ -322,6 +412,60 @@ async function patchWidget(id: string, body: { w?: number; h?: number; workspace
   } catch (e) {
     toastError(e)
     load()
+  }
+}
+
+export async function stackWidgets(sourceId: string, targetId: string): Promise<boolean> {
+  try {
+    const r = await post<{ stack_id: string; widgets: WidgetInstance[] }>('/api/widgets/stack', { source_id: sourceId, target_id: targetId })
+    if (r?.widgets?.length) mergeWidgets(r.widgets)
+    else await load()
+    toast(t('widget.stackStacked'), 'success')
+    return true
+  } catch (e) {
+    toastError(e)
+    load()
+    return false
+  }
+}
+
+export async function patchStack(
+  stackId: string,
+  body: { order?: string[]; interval?: number; w?: number; h?: number; workspace_id?: string; remove_id?: string; dissolve?: boolean },
+  toastMsg?: string,
+): Promise<boolean> {
+  widgets.value = widgets.value.map((x) => {
+    if (x.stack_id !== stackId) return x
+    if (body.dissolve || body.remove_id === x.id) return { ...x, stack_id: '', stack_order: 0, stack_interval: 0 }
+    const next = { ...x }
+    if (body.w !== undefined) next.w = body.w
+    if (body.h !== undefined) next.h = body.h
+    if (body.workspace_id !== undefined) next.workspace_id = body.workspace_id
+    if (body.interval !== undefined) next.stack_interval = body.interval
+    if (body.order) {
+      const idx = body.order.indexOf(x.id)
+      if (idx >= 0) next.stack_order = idx
+    }
+    return next
+  })
+  if (body.remove_id) {
+    const rem = widgets.value.filter((x) => x.stack_id === stackId).sort((a, b) => (a.stack_order || 0) - (b.stack_order || 0))
+    if (rem.length <= 1) {
+      widgets.value = widgets.value.map((x) => (x.stack_id === stackId ? { ...x, stack_id: '', stack_order: 0, stack_interval: 0 } : x))
+    } else {
+      const ord = new Map(rem.map((x, i) => [x.id, i]))
+      widgets.value = widgets.value.map((x) => (ord.has(x.id) ? { ...x, stack_order: ord.get(x.id)! } : x))
+    }
+  }
+  try {
+    const r = await patch<{ widgets: WidgetInstance[] }>('/api/widgets/stacks/' + stackId, body)
+    if (r?.widgets?.length) mergeWidgets(r.widgets)
+    if (toastMsg) toast(toastMsg, 'success')
+    return true
+  } catch (e) {
+    toastError(e)
+    load()
+    return false
   }
 }
 
@@ -341,14 +485,35 @@ async function reorderWidgets(ids: string[]) {
   }
 }
 
-function askDelete(w: WidgetInstance, name: string) {
+function reorderUnits(unitKeys: string[], units: GridUnit[]) {
+  const by = new Map(units.map((u) => [unitKey(u), u]))
+  const flatIds = unitKeys.flatMap((k) => {
+    const u = by.get(k)
+    if (!u) return []
+    return u.kind === 'stack' ? u.items.map((x) => x.id) : [u.inst.id]
+  })
+  return reorderWidgets(flatIds)
+}
+
+export function askDelete(w: WidgetInstance, name: string) {
   modal.value = {
     kind: 'confirm',
     title: t('widget.deleteTitle'),
     message: t('widget.deleteMsg', { name }),
     confirmLabel: t('common.delete'),
     onConfirm: async () => {
+      const sid = w.stack_id
       widgets.value = widgets.value.filter((x) => x.id !== w.id)
+      if (sid) {
+        const rem = widgets.value.filter((x) => x.stack_id === sid).sort((a, b) => (a.stack_order || 0) - (b.stack_order || 0))
+        if (rem.length <= 1) {
+          widgets.value = widgets.value.map((x) => (x.stack_id === sid ? { ...x, stack_id: '', stack_order: 0, stack_interval: 0 } : x))
+        } else {
+          const ord = new Map(rem.map((x, i) => [x.id, i]))
+          widgets.value = widgets.value.map((x) => (ord.has(x.id) ? { ...x, stack_order: ord.get(x.id)! } : x))
+        }
+      }
+      dataCache.delete(w.id)
       try {
         await del('/api/widgets/' + w.id)
       } catch (e) {
@@ -364,20 +529,39 @@ function rectDist(r: DOMRect, x: number, y: number) {
   return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom))
 }
 
+function inMergeCenter(r: DOMRect, x: number, y: number) {
+  return x >= r.left + r.width * 0.25 && x <= r.right - r.width * 0.25 && y >= r.top + r.height * 0.25 && y <= r.bottom - r.height * 0.25
+}
+
 /**
  * Pure DOM preview while dragging: the dragged cell becomes a dashed placeholder and the other cells are re-ordered with CSS `order`
- * (no DOM moves, so focus and pointer capture survive), animated FLIP-style. Nothing touches the store until the drop.
+ * (no DOM moves, so focus and pointer capture survive), animated FLIP-style. Hovering the center 50% of another card targets stack merge.
  */
-function beginReorder(e: PointerEvent, area: HTMLElement, id: string, order: string[]) {
+export function beginReorder(e: PointerEvent, area: HTMLElement, id: string, order: string[], units: GridUnit[]) {
   const cell = area.querySelector<HTMLElement>(`:scope > [data-wid="${id}"]`)
   const card = cell?.firstElementChild as HTMLElement | null
   if (!cell || !card) return
+  const unitMap = new Map(units.map((u) => [unitKey(u), u]))
+  const memberCount = (wid: string) => {
+    const u = unitMap.get(wid)
+    return u?.kind === 'stack' ? stackTotalCount(u.stackId) : 1
+  }
+  const draggedCount = memberCount(id)
   let cur = order.slice()
   let ghost: HTMLElement | null = null
   let offX = 0
   let offY = 0
   let last = 0
+  let mergeTargetWid = ''
   const cells = () => Array.from(area.querySelectorAll<HTMLElement>(':scope > .wgi'))
+  const clearMerge = () => {
+    if (!mergeTargetWid) return
+    mergeTargetWid = ''
+    for (const c of cells()) {
+      delete c.dataset.stackTarget
+      delete c.dataset.stackHint
+    }
+  }
   const setOrder = () => {
     const els = cells()
     const before = new Map(els.map((c) => [c, c.getBoundingClientRect()]))
@@ -419,11 +603,38 @@ function beginReorder(e: PointerEvent, area: HTMLElement, id: string, order: str
     onMove: (x, y) => {
       if (!ghost) return
       ghost.style.transform = `translate(${x - offX}px,${y - offY}px) scale(1.03)`
-      const now = performance.now()
-      if (now - last < 170) return // let the previous re-flow settle before judging again
       const els = cells()
       const rc = cell.getBoundingClientRect()
-      if (x >= rc.left && x <= rc.right && y >= rc.top && y <= rc.bottom) return // over the placeholder: stay
+      if (x >= rc.left && x <= rc.right && y >= rc.top && y <= rc.bottom) {
+        clearMerge()
+        return // over the placeholder: stay
+      }
+      let mergeHit: HTMLElement | null = null
+      for (const c of els) {
+        if (c === cell || !c.dataset.wid) continue
+        if (inMergeCenter(c.getBoundingClientRect(), x, y) && draggedCount + memberCount(c.dataset.wid) <= 10) {
+          mergeHit = c
+          break
+        }
+      }
+      if (mergeHit) {
+        const wid = mergeHit.dataset.wid!
+        if (mergeTargetWid !== wid) {
+          for (const c of els) {
+            if (c !== mergeHit) {
+              delete c.dataset.stackTarget
+              delete c.dataset.stackHint
+            }
+          }
+          mergeHit.dataset.stackTarget = '1'
+          mergeHit.dataset.stackHint = t('widget.stackHint')
+          mergeTargetWid = wid
+        }
+        return // freeze reorder preview while targeting stack merge
+      }
+      clearMerge()
+      const now = performance.now()
+      if (now - last < 170) return // let the previous re-flow settle before judging again
       let hit: HTMLElement | null = null
       let bd = 1e9
       for (const c of els) {
@@ -452,6 +663,8 @@ function beginReorder(e: PointerEvent, area: HTMLElement, id: string, order: str
       setOrder()
     },
     onEnd: (commit) => {
+      const tgt = mergeTargetWid
+      clearMerge()
       ghost?.remove()
       delete cell.dataset.ph
       delete area.dataset.dragging
@@ -460,13 +673,14 @@ function beginReorder(e: PointerEvent, area: HTMLElement, id: string, order: str
         c.style.transform = ''
         c.style.transition = ''
       }
-      if (commit && cur.join() !== order.join()) reorderWidgets(cur)
+      if (commit && tgt) stackWidgets(id, tgt)
+      else if (commit && cur.join() !== order.join()) reorderUnits(cur, units)
     },
   })
 }
 
 /** keyboard: arrows on the grip move the card one place */
-function moveBy(id: string, d: number, order: string[]) {
+export function moveBy(id: string, d: number, order: string[], units: GridUnit[], focusTestId?: string) {
   const i = order.indexOf(id)
   const j = i + d
   if (i < 0 || j < 0 || j >= order.length) return
@@ -474,12 +688,12 @@ function moveBy(id: string, d: number, order: string[]) {
   next.splice(i, 1)
   next.splice(j, 0, id)
   liveMsg.value = t('widget.moved', { n: j + 1, total: order.length })
-  reorderWidgets(next)
-  requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="widget-grip-${id}"]`)?.focus())
+  reorderUnits(next, units)
+  requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="${focusTestId || 'widget-grip-' + id}"]`)?.focus())
 }
 
 // ---------- resize handle: columns snap horizontally, 8px steps vertically, live preview, PATCH {w,h} on release ----------
-function beginResize(e: PointerEvent, cell: HTMLElement, inst: WidgetInstance, size: string) {
+export function beginResize(e: PointerEvent, cell: HTMLElement, inst: WidgetInstance, size: string, stackId?: string) {
   const area = cell.parentElement as HTMLElement
   const card = cell.firstElementChild as HTMLElement
   const cols = gridCols(area)
@@ -500,6 +714,7 @@ function beginResize(e: PointerEvent, cell: HTMLElement, inst: WidgetInstance, s
     if (h) card.dataset.fixed = '1'
     else delete card.dataset.fixed
   }
+  const save = (body: { w?: number; h?: number }) => (stackId ? patchStack(stackId, body) : patchWidget(inst.id, body))
   track(e, {
     touchDelay: 0,
     threshold: 3,
@@ -525,24 +740,25 @@ function beginResize(e: PointerEvent, cell: HTMLElement, inst: WidgetInstance, s
     onEnd: (commit) => {
       tip?.remove()
       delete cell.dataset.resizing
-      if (commit && (res.w !== (inst.w || 0) || res.h !== h0Stored)) patchWidget(inst.id, res)
+      if (commit && (res.w !== (inst.w || 0) || res.h !== h0Stored)) save(res)
       else apply(inst.w || 0, h0Stored)
     },
   })
 }
 
 /** keyboard: left/right = one column, up/down = 40px, Home / Delete = auto height */
-function resizeKey(e: KeyboardEvent, cell: HTMLElement, inst: WidgetInstance) {
+export function resizeKey(e: KeyboardEvent, cell: HTMLElement, inst: WidgetInstance, stackId?: string) {
   const k = e.key
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'Delete', 'Backspace'].includes(k)) return
   e.preventDefault()
   e.stopPropagation()
   const area = cell.parentElement as HTMLElement
   const card = cell.firstElementChild as HTMLElement
-  if (k === 'Home' || k === 'Delete' || k === 'Backspace') return void (inst.h && patchWidget(inst.id, { h: 0 }))
+  const save = (body: { w?: number; h?: number }) => (stackId ? patchStack(stackId, body) : patchWidget(inst.id, body))
+  if (k === 'Home' || k === 'Delete' || k === 'Backspace') return void (inst.h && save({ h: 0 }))
   if (k === 'ArrowUp' || k === 'ArrowDown') {
     const base = inst.h || card.getBoundingClientRect().height
-    return void patchWidget(inst.id, { h: snapH(base + (k === 'ArrowDown' ? 40 : -40)) })
+    return void save({ h: snapH(base + (k === 'ArrowDown' ? 40 : -40)) })
   }
   const cols = gridCols(area)
   if (cols === 1) return
@@ -550,11 +766,14 @@ function resizeKey(e: KeyboardEvent, cell: HTMLElement, inst: WidgetInstance) {
   const colW = (area.clientWidth + gap) / cols
   const n0 = Math.min(cols, Math.max(1, Math.round((cell.getBoundingClientRect().width + gap) / colW)))
   const n = Math.min(cols, Math.max(1, n0 + (k === 'ArrowRight' ? 1 : -1)))
-  if (n !== n0) patchWidget(inst.id, { w: toW(n, cols) })
+  if (n !== n0) save({ w: toW(n, cols) })
 }
 
 // ---------- context menu ----------
-function widgetMenu(inst: WidgetInstance, o: { size: string; admin: boolean; active: boolean; link: string | null; reload: () => void; name: string }): CtxItem[] {
+export function widgetMenu(
+  inst: WidgetInstance,
+  o: { size: string; admin: boolean; active: boolean; link: string | null; reload: () => void; name: string; canJoin?: boolean; stackId?: string; lead?: WidgetInstance },
+): CtxItem[] {
   const items: CtxItem[] = []
   const sep = () => items.push({ id: 'sep' + items.length, label: '', sep: true, onSelect() {} })
   if (o.active) items.push({ id: 'ctx-widget-refresh', label: t('plugin.refresh'), icon: 'refresh-cw', onSelect: o.reload })
@@ -562,20 +781,31 @@ function widgetMenu(inst: WidgetInstance, o: { size: string; admin: boolean; act
   if (!o.admin) return items
   if (items.length) sep()
   if (o.active) items.push({ id: 'ctx-widget-config', label: t('widget.edit'), icon: 'pencil', onSelect: () => (modal.value = { kind: 'widget', id: inst.id }) })
-  const w = effW(inst.w, o.size)
+  if (o.stackId) {
+    items.push({ id: 'ctx-widget-stack-manage', label: t('widget.stackManage'), icon: 'layers', onSelect: () => (modal.value = { kind: 'widget', stackId: o.stackId }) })
+    items.push({ id: 'ctx-widget-stack-remove', label: t('widget.stackRemove'), icon: 'arrow-up', onSelect: () => patchStack(o.stackId!, { remove_id: inst.id }, t('widget.stackRemoved')) })
+  } else if (o.canJoin) {
+    items.push({ id: 'ctx-widget-stack-join', label: t('widget.stackJoin'), icon: 'layers', onSelect: () => (modal.value = { kind: 'widget', joinId: inst.id }) })
+  }
+  const layoutTarget = o.lead || inst
+  const saveLayout = (body: { w?: number; h?: number; workspace_id?: string }) => (o.stackId ? patchStack(o.stackId, body) : patchWidget(inst.id, body))
+  const w = effW(layoutTarget.w, o.size)
   const sizes: [string, number, string][] = [
     ['s', 2, 'widget.sz.s'],
     ['m', 3, 'widget.sz.m'],
     ['l', 4, 'widget.sz.l'],
     ['full', 6, 'widget.sz.full'],
   ]
-  for (const [k, v, key] of sizes) items.push({ id: 'ctx-widget-size-' + k, label: t(key), icon: 'layout-grid', checked: w === v, onSelect: () => patchWidget(inst.id, { w: v }) })
-  items.push({ id: 'ctx-widget-height-auto', label: t('widget.sz.auto'), icon: 'arrow-down', checked: !inst.h, onSelect: () => patchWidget(inst.id, { h: 0 }) })
+  for (const [k, v, key] of sizes) items.push({ id: 'ctx-widget-size-' + k, label: t(key), icon: 'layout-grid', checked: w === v, onSelect: () => saveLayout({ w: v }) })
+  items.push({ id: 'ctx-widget-height-auto', label: t('widget.sz.auto'), icon: 'arrow-down', checked: !layoutTarget.h, onSelect: () => saveLayout({ h: 0 }) })
   sep()
   const ws = curWs.value
-  if (ws) items.push({ id: 'ctx-widget-scope-ws', label: t('widget.scope.ws'), icon: 'folder', checked: !!inst.workspace_id, onSelect: () => patchWidget(inst.id, { workspace_id: ws.id }) })
-  items.push({ id: 'ctx-widget-scope-all', label: t('widget.scope.all'), icon: 'globe', checked: !inst.workspace_id, onSelect: () => patchWidget(inst.id, { workspace_id: '' }) })
+  if (ws) items.push({ id: 'ctx-widget-scope-ws', label: t('widget.scope.ws'), icon: 'folder', checked: !!layoutTarget.workspace_id, onSelect: () => saveLayout({ workspace_id: ws.id }) })
+  items.push({ id: 'ctx-widget-scope-all', label: t('widget.scope.all'), icon: 'globe', checked: !layoutTarget.workspace_id, onSelect: () => saveLayout({ workspace_id: '' }) })
   sep()
+  if (o.stackId) {
+    items.push({ id: 'ctx-widget-stack-dissolve', label: t('widget.stackDissolve'), icon: 'x', danger: true, onSelect: () => patchStack(o.stackId!, { dissolve: true }, t('widget.stackDissolved')) })
+  }
   items.push({ id: 'ctx-widget-delete', label: t('common.delete'), icon: 'trash-2', danger: true, onSelect: () => askDelete(inst, o.name) })
   return items
 }
@@ -592,13 +822,56 @@ function Skeleton({ size }: { size: string }) {
   )
 }
 
-function Card({ inst, p, def, edit, order }: { inst: WidgetInstance; p?: PluginInfo; def?: PluginWidgetDef; edit: boolean; order: string[] }) {
+export interface SlideMeta {
+  active: boolean
+  link: string | null
+  reload: () => void
+  title: string
+  name: string
+}
+
+export function WidgetSlideSection({
+  inst,
+  p,
+  def,
+  edit,
+  data,
+  inStack,
+  canJoin,
+  onMeta,
+  onContextMenu,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onPointerLeave,
+  onGripKey,
+  onResizeDown,
+  onResizeDblClick,
+  onResizeKey,
+}: {
+  inst: WidgetInstance
+  p?: PluginInfo
+  def?: PluginWidgetDef
+  edit: boolean
+  data: ReturnType<typeof useWidgetData>
+  inStack?: boolean
+  canJoin?: boolean
+  onMeta?: (meta: SlideMeta) => void
+  onContextMenu?: (e: MouseEvent) => void
+  onPointerDown?: (e: PointerEvent) => void
+  onPointerMove?: (e: PointerEvent) => void
+  onPointerUp?: (e: PointerEvent) => void
+  onPointerCancel?: (e: PointerEvent) => void
+  onPointerLeave?: (e: PointerEvent) => void
+  onGripKey: (d: -1 | 1) => void
+  onResizeDown?: (e: PointerEvent) => void
+  onResizeDblClick?: () => void
+  onResizeKey?: (e: KeyboardEvent) => void
+}) {
   const active = !!p?.enabled && !!def
   const admin = isAdmin.value
-  const { st, reload, setView } = useWidgetData(inst, def?.refresh || 300, active)
-  const cell = useRef<HTMLDivElement>(null)
-  const lp = useRef({ timer: 0, x: 0, y: 0 })
-  useRows(cell)
+  const { st, reload, setView } = data
   const size = def?.size || 'm'
   const name = loc(def?.name) || inst.widget
   const v = st.view
@@ -606,7 +879,9 @@ function Card({ inst, p, def, edit, order }: { inst: WidgetInstance; p?: PluginI
   const title = v?.title || name
   const ic = wIcon(v?.icon) || wIcon(p?.icon)
   const href = httpUrl(v?.link)
-  const fixed = !!inst.h && inst.h > 0
+  const fixed = !inStack && !!inst.h && inst.h > 0
+  onMeta?.({ active, link: href, reload: () => reload(true), title, name })
+
   const ctx: Ctx = {
     admin,
     editing: edit,
@@ -626,7 +901,147 @@ function Card({ inst, p, def, edit, order }: { inst: WidgetInstance; p?: PluginI
       }
     },
   }
-  const openMenu = (x: number, y: number) => openCtx(x, y, widgetMenu(inst, { size, admin, active, link: href, reload: () => reload(true), name }), 'ctx-menu-widget', title)
+  const openMenu = (x: number, y: number) => openCtx(x, y, widgetMenu(inst, { size, admin, active, link: href, reload: () => reload(true), name, canJoin }), 'ctx-menu-widget', title)
+  const body = arr<Block>(v?.body, 50)
+  // a view without a title whose first block is markdown (a sticky note) has no title bar; edit mode keeps it for the grip
+  const bare = active && !!v && !v.title && !edit && body[0]?.type === 'markdown'
+  const tone = v?.tone && ['yellow', 'pink', 'blue', 'green', 'purple'].includes(v.tone) ? v.tone : undefined
+
+  return (
+    <section
+      class={'wg ' + (inStack ? 'wg-in-stack ' : 'glass ') + 'wg-' + size + (active ? '' : ' off')}
+      style={fixed ? { height: inst.h + 'px' } : undefined}
+      data-fixed={fixed ? '1' : undefined}
+      data-testid="widget"
+      data-widget-id={inst.id}
+      data-plugin={inst.plugin}
+      data-widget={inst.widget}
+      data-size={size}
+      data-tone={tone}
+      data-bare={bare ? '1' : undefined}
+      data-w={effW(inst.w, size)}
+      data-h={inst.h || 0}
+      aria-busy={active && st.loading}
+      onContextMenu={onContextMenu}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onPointerLeave={onPointerLeave}
+    >
+      {!bare && (
+        <header class="wg-head">
+          {edit && (
+            <button
+              class="wg-grip"
+              aria-label={t('widget.drag')}
+              title={t('widget.drag')}
+              data-testid={'widget-grip-' + inst.id}
+              onKeyDown={(e) => {
+                const d = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : 0
+                if (d) {
+                  e.preventDefault()
+                  onGripKey(d)
+                }
+              }}
+            >
+              <Icon n="grip-vertical" size={15} />
+            </button>
+          )}
+          {ic && <Icon n={ic} size={15} />}
+          {href ? (
+            <a class="wg-title" href={href} target="_blank" rel="noopener noreferrer" data-testid="widget-title">
+              {title}
+            </a>
+          ) : (
+            <h2 class="wg-title" data-testid="widget-title">
+              {title}
+            </h2>
+          )}
+          {active && admin && !edit && (
+            <button class="wg-refresh" aria-label={t('plugin.refresh')} title={t('plugin.refresh')} data-testid="widget-refresh" onClick={() => reload(true)}>
+              <Icon n="refresh-cw" size={13} />
+            </button>
+          )}
+        </header>
+      )}
+      {active && st.loading && !v && <Skeleton size={size} />}
+      {err && (
+        <div class="wg-err" role="alert" data-testid="widget-error">
+          <Icon n="triangle-alert" size={15} />
+          <span>{err}</span>
+          {active && (
+            <button class="linkbtn" data-testid="widget-retry" onClick={() => reload(true)}>
+              {t('common.retry')}
+            </button>
+          )}
+        </div>
+      )}
+      {active && v && (
+        <div class={'wg-body' + (st.err ? ' stale' : '')}>
+          {body.map((b, i) => (
+            <BlockView key={i} b={b} ctx={ctx} depth={0} />
+          ))}
+        </div>
+      )}
+      {edit && !inStack && (
+        <>
+          <span class="cap-actions wg-actions">
+            {active && (
+              <button class="mini" aria-label={t('widget.edit')} title={t('widget.edit')} data-testid={'widget-edit-' + inst.id} onClick={() => (modal.value = { kind: 'widget', id: inst.id })}>
+                <Icon n="pencil" size={12} />
+              </button>
+            )}
+            <button
+              class="mini"
+              aria-label={t('widget.more')}
+              title={t('widget.more')}
+              aria-haspopup="menu"
+              data-testid={'widget-more-' + inst.id}
+              onClick={(e) => {
+                const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                openMenu(r.left, r.bottom + 4)
+              }}
+            >
+              <Icon n="ellipsis" size={12} />
+            </button>
+            <button class="mini danger" aria-label={t('widget.delete')} title={t('widget.delete')} data-testid={'widget-delete-' + inst.id} onClick={() => askDelete(inst, name)}>
+              <Icon n="x" size={12} />
+            </button>
+          </span>
+          <button
+            class="wg-resize"
+            aria-label={t('widget.resize')}
+            title={t('widget.resizeTip')}
+            data-testid={'widget-resize-' + inst.id}
+            onPointerDown={onResizeDown}
+            onDblClick={onResizeDblClick}
+            onKeyDown={onResizeKey}
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M14 6 6 14M14 10l-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+          </button>
+        </>
+      )}
+    </section>
+  )
+}
+
+function Card({ inst, p, def, edit, order, units, canJoin }: { inst: WidgetInstance; p?: PluginInfo; def?: PluginWidgetDef; edit: boolean; order: string[]; units: GridUnit[]; canJoin: boolean }) {
+  const active = !!p?.enabled && !!def
+  const admin = isAdmin.value
+  const data = useWidgetData(inst, def?.refresh || 300, active, 'active')
+  const cell = useRef<HTMLDivElement>(null)
+  const lp = useRef({ timer: 0, x: 0, y: 0 })
+  const metaRef = useRef<SlideMeta>({ active, link: null, reload: () => data.reload(true), title: loc(def?.name) || inst.widget, name: loc(def?.name) || inst.widget })
+  useRows(cell)
+  const size = def?.size || 'm'
+
+  const openMenu = (x: number, y: number) => {
+    const m = metaRef.current
+    openCtx(x, y, widgetMenu(inst, { size, admin, active: m.active, link: m.link, reload: m.reload, name: m.name, canJoin }), 'ctx-menu-widget', m.title)
+  }
   const onMenu = (e: MouseEvent) => {
     if (String(window.getSelection() || '')) return // keep the native menu for selected text
     if (document.documentElement.classList.contains('is-dragging')) return e.preventDefault()
@@ -639,7 +1054,7 @@ function Card({ inst, p, def, edit, order }: { inst: WidgetInstance; p?: PluginI
     if ((e.target as HTMLElement).closest('input,textarea')) return // typing / selecting text is not a drag or a long press
     if (edit) {
       if ((e.target as HTMLElement).closest('.wg-actions,.wg-resize')) return
-      return beginReorder(e, cell.current!.parentElement as HTMLElement, inst.id, order)
+      return beginReorder(e, cell.current!.parentElement as HTMLElement, inst.id, order, units)
     }
     if (e.pointerType === 'mouse') return
     const q = lp.current
@@ -648,132 +1063,31 @@ function Card({ inst, p, def, edit, order }: { inst: WidgetInstance; p?: PluginI
     cancelLp()
     q.timer = window.setTimeout(() => openMenu(q.x, q.y), LONG_PRESS)
   }
-  const body = arr<Block>(v?.body, 50)
-  // a view without a title whose first block is markdown (a sticky note) has no title bar; edit mode keeps it for the grip
-  const bare = active && !!v && !v.title && !edit && body[0]?.type === 'markdown'
-  const tone = v?.tone && ['yellow', 'pink', 'blue', 'green', 'purple'].includes(v.tone) ? v.tone : undefined
+
   return (
     <div class="wgi" ref={cell} data-wid={inst.id} style={cellVars(effW(inst.w, size))}>
-      <section
-        class={'wg glass wg-' + size + (active ? '' : ' off')}
-        style={fixed ? { height: inst.h + 'px' } : undefined}
-        data-fixed={fixed ? '1' : undefined}
-        data-testid="widget"
-        data-widget-id={inst.id}
-        data-plugin={inst.plugin}
-        data-widget={inst.widget}
-        data-size={size}
-        data-tone={tone}
-        data-bare={bare ? '1' : undefined}
-        data-w={effW(inst.w, size)}
-        data-h={inst.h || 0}
-        aria-busy={active && st.loading}
+      <WidgetSlideSection
+        inst={inst}
+        p={p}
+        def={def}
+        edit={edit}
+        data={data}
+        canJoin={canJoin}
+        onMeta={(m) => (metaRef.current = m)}
         onContextMenu={onMenu}
         onPointerDown={press}
         onPointerMove={(e) => Math.hypot(e.clientX - lp.current.x, e.clientY - lp.current.y) > 8 && cancelLp()}
         onPointerUp={cancelLp}
         onPointerCancel={cancelLp}
         onPointerLeave={cancelLp}
-      >
-        {!bare && (
-          <header class="wg-head">
-            {edit && (
-              <button
-                class="wg-grip"
-                aria-label={t('widget.drag')}
-                title={t('widget.drag')}
-                data-testid={'widget-grip-' + inst.id}
-                onKeyDown={(e) => {
-                  const d = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : 0
-                  if (d) {
-                    e.preventDefault()
-                    moveBy(inst.id, d, order)
-                  }
-                }}
-              >
-                <Icon n="grip-vertical" size={15} />
-              </button>
-            )}
-            {ic && <Icon n={ic} size={15} />}
-            {href ? (
-              <a class="wg-title" href={href} target="_blank" rel="noopener noreferrer" data-testid="widget-title">
-                {title}
-              </a>
-            ) : (
-              <h2 class="wg-title" data-testid="widget-title">
-                {title}
-              </h2>
-            )}
-            {active && admin && !edit && (
-              <button class="wg-refresh" aria-label={t('plugin.refresh')} title={t('plugin.refresh')} data-testid="widget-refresh" onClick={() => reload(true)}>
-                <Icon n="refresh-cw" size={13} />
-              </button>
-            )}
-          </header>
-        )}
-        {active && st.loading && !v && <Skeleton size={size} />}
-        {err && (
-          <div class="wg-err" role="alert" data-testid="widget-error">
-            <Icon n="triangle-alert" size={15} />
-            <span>{err}</span>
-            {active && (
-              <button class="linkbtn" data-testid="widget-retry" onClick={() => reload(true)}>
-                {t('common.retry')}
-              </button>
-            )}
-          </div>
-        )}
-        {active && v && (
-          <div class={'wg-body' + (st.err ? ' stale' : '')}>
-            {body.map((b, i) => (
-              <BlockView key={i} b={b} ctx={ctx} depth={0} />
-            ))}
-          </div>
-        )}
-        {edit && (
-          <>
-            <span class="cap-actions wg-actions">
-              {active && (
-                <button class="mini" aria-label={t('widget.edit')} title={t('widget.edit')} data-testid={'widget-edit-' + inst.id} onClick={() => (modal.value = { kind: 'widget', id: inst.id })}>
-                  <Icon n="pencil" size={12} />
-                </button>
-              )}
-              <button
-                class="mini"
-                aria-label={t('widget.more')}
-                title={t('widget.more')}
-                aria-haspopup="menu"
-                data-testid={'widget-more-' + inst.id}
-                onClick={(e) => {
-                  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-                  openMenu(r.left, r.bottom + 4)
-                }}
-              >
-                <Icon n="ellipsis" size={12} />
-              </button>
-              <button class="mini danger" aria-label={t('widget.delete')} title={t('widget.delete')} data-testid={'widget-delete-' + inst.id} onClick={() => askDelete(inst, name)}>
-                <Icon n="x" size={12} />
-              </button>
-            </span>
-            <button
-              class="wg-resize"
-              aria-label={t('widget.resize')}
-              title={t('widget.resizeTip')}
-              data-testid={'widget-resize-' + inst.id}
-              onPointerDown={(e) => {
-                e.stopPropagation()
-                beginResize(e, cell.current!, inst, size)
-              }}
-              onDblClick={() => inst.h && patchWidget(inst.id, { h: 0 })}
-              onKeyDown={(e) => resizeKey(e, cell.current!, inst)}
-            >
-              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <path d="M14 6 6 14M14 10l-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-              </svg>
-            </button>
-          </>
-        )}
-      </section>
+        onGripKey={(d) => moveBy(inst.id, d, order, units)}
+        onResizeDown={(e) => {
+          e.stopPropagation()
+          beginResize(e, cell.current!, inst, size)
+        }}
+        onResizeDblClick={() => inst.h && patchWidget(inst.id, { h: 0 })}
+        onResizeKey={(e) => resizeKey(e, cell.current!, inst)}
+      />
     </div>
   )
 }
@@ -789,7 +1103,9 @@ export function WidgetArea() {
     .sort((a, b) => a.sort - b.sort)
   const shown = edit ? mine : mine.filter((w) => ps.find((p) => p.id === w.plugin)?.enabled)
   if (!shown.length && !edit) return null
-  const order = shown.map((w) => w.id)
+  const units = groupWidgetUnits(shown)
+  const order = units.map(unitKey)
+  const canJoinSingle = (id: string) => units.some((u) => (u.kind === 'single' ? u.inst.id !== id : stackTotalCount(u.stackId) < 10))
   return (
     <section class="widgets" ref={area} data-testid="widget-area" data-editing={edit ? '1' : undefined} aria-label={t('widget.area')}>
       {edit && (
@@ -800,9 +1116,13 @@ export function WidgetArea() {
           </button>
         </div>
       )}
-      {shown.map((w) => {
+      {units.map((u) => {
+        if (u.kind === 'stack') {
+          return <WidgetStack key={u.stackId} stackId={u.stackId} lead={u.lead} items={u.items} edit={edit} order={order} units={units} />
+        }
+        const w = u.inst
         const p = ps.find((x) => x.id === w.plugin)
-        return <Card key={w.id} inst={w} p={p} def={p?.widgets?.find((d) => d.id === w.widget)} edit={edit} order={order} />
+        return <Card key={w.id} inst={w} p={p} def={p?.widgets?.find((d) => d.id === w.widget)} edit={edit} order={order} units={units} canJoin={canJoinSingle(w.id)} />
       })}
       {edit && (
         <span class="vh" aria-live="polite">
@@ -815,6 +1135,8 @@ export function WidgetArea() {
 
 // ---------- add / edit ----------
 export function WidgetModal({ state }: { state: Extract<ModalState, { kind: 'widget' }> }) {
+  if (state.stackId) return <StackManageModal stackId={state.stackId} />
+  if (state.joinId) return <StackJoinModal widgetId={state.joinId} />
   const inst = state.id ? widgets.value.find((w) => w.id === state.id) : undefined
   const [pick, setPick] = useState<{ p: PluginInfo; d: PluginWidgetDef } | null>(() => {
     if (!inst) return null

@@ -860,7 +860,7 @@ const items = genkan.html.select(pageHtml, ".titleline > a", { base: "https://ne
 - **拖拽合并与排序**：编辑模式下，将小组件拖到另一个小组件（或堆叠）的**中心 50% 区域**（横向与纵向 `25%..75%`）时显示合并高亮（`.wgi[data-stack-target="1"]`），松手调用 `POST /api/widgets/stack`；落在外侧 `25%` 边缘区域仍按原有规则执行重排，不触发堆叠。
 - **轮播切换（管理员与访客均可用）**：
   - 堆叠单元为 `.wgi.wgi-stack[data-testid="widget-stack"]`（带 `role="region"`、`aria-roledescription="carousel"`、`data-wid`、`data-stack-id`、`data-index`、`data-count`、`data-interval`、`data-w`、`data-h`）。
-  - 支持上一张 / 下一张按钮（`widget-stack-prev`、`widget-stack-next`）、底部指示点（`widget-stack-dots` / `widget-stack-dot`）、焦点在堆叠内时的键盘 `ArrowLeft` / `ArrowRight`，以及水平指针滑动（滑动手势结束时抑制意外点击内部链接）。
+  - 支持底部指示点（`widget-stack-dots` / `widget-stack-dot`）、焦点在堆叠内时的键盘 `ArrowLeft` / `ArrowRight`，以及水平指针滑动（滑动手势结束时抑制意外点击内部链接）。
 - **自动轮播**：当 `stack_interval >= 3` 时按设定秒数自动切换到下一张；鼠标悬停、焦点停留或处于编辑模式时自动暂停，离开后恢复。
 - **懒加载与缓存**：初始渲染仅请求当前激活页签的 `GET /api/widgets/{id}/data`；隐藏页签保持未加载状态，直到首次切入时才发起请求，切回已加载页签直接复用本地缓存视图（不重复显示骨架屏）。
 - **编辑、右键菜单与管理弹窗**：

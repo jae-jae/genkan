@@ -38,7 +38,7 @@ export interface StackProps {
   units: GridUnit[]
 }
 
-const SWIPE_SKIP = 'input,textarea,select,button,iframe,[data-sort="1"],.wg-stack-nav,.wg-stack-dots,.wg-actions,.wg-resize'
+const SWIPE_SKIP = 'input,textarea,select,button,iframe,[data-sort="1"],.wg-stack-dots,.wg-actions,.wg-resize'
 const INTERVAL_OPTS = [0, 5, 10, 15, 30, 60]
 
 function StackSlide({
@@ -212,7 +212,7 @@ export function WidgetStack({ stackId, lead, items, edit, order, units }: StackP
   const onPointerDown = (e: PointerEvent) => {
     const tg = e.target as HTMLElement
     if (edit) {
-      if (tg.closest('.wg-actions,.wg-resize,.wg-stack-nav,.wg-stack-dots,input,textarea')) return
+      if (tg.closest('.wg-actions,.wg-resize,.wg-stack-dots,input,textarea')) return
       beginReorder(e, cell.current!.parentElement as HTMLElement, lead.id, order, units)
       return
     }
@@ -438,56 +438,28 @@ export function WidgetStack({ stackId, lead, items, edit, order, units }: StackP
         </div>
 
         {n > 1 && (
-          <>
-            <button
-              type="button"
-              class="wg-stack-nav prev"
-              data-testid="widget-stack-prev"
-              aria-label={t('widget.stackPrev')}
-              title={t('widget.stackPrev')}
-              onClick={(e) => {
-                e.stopPropagation()
-                go((activeIdx - 1 + n) % n, -1)
-              }}
-            >
-              <Icon n="chevron-left" size={16} />
-            </button>
-            <button
-              type="button"
-              class="wg-stack-nav next"
-              data-testid="widget-stack-next"
-              aria-label={t('widget.stackNext')}
-              title={t('widget.stackNext')}
-              onClick={(e) => {
-                e.stopPropagation()
-                go((activeIdx + 1) % n, 1)
-              }}
-            >
-              <Icon n="chevron-right" size={16} />
-            </button>
-            <div class="wg-stack-dots" data-testid="widget-stack-dots">
-              {items.map((it, k) => {
-                const p = ps.find((x) => x.id === it.plugin)
-                const def = p?.widgets?.find((d) => d.id === it.widget)
-                const slideTitle = getCachedView(it.id)?.title || loc(def?.name) || it.widget
-                return (
-                  <button
-                    key={it.id}
-                    type="button"
-                    data-testid="widget-stack-dot"
-                    data-index={k}
-                    aria-current={k === activeIdx ? 'true' : undefined}
-                    title={slideTitle}
-                    aria-label={t('widget.stackSlide', { n: k + 1, total: n })}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      if (k !== activeIdx) go(k, k > activeIdx ? 1 : -1)
-                    }}
-                  />
-                )
-              })}
-            </div>
-          </>
+          <div class="wg-stack-dots" data-testid="widget-stack-dots">
+            {items.map((it, k) => {
+              const p = ps.find((x) => x.id === it.plugin)
+              const def = p?.widgets?.find((d) => d.id === it.widget)
+              const slideTitle = getCachedView(it.id)?.title || loc(def?.name) || it.widget
+              return (
+                <button
+                  key={it.id}
+                  type="button"
+                  data-testid="widget-stack-dot"
+                  data-index={k}
+                  aria-current={k === activeIdx ? 'true' : undefined}
+                  title={slideTitle}
+                  aria-label={t('widget.stackSlide', { n: k + 1, total: n })}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    if (k !== activeIdx) go(k, k > activeIdx ? 1 : -1)
+                  }}
+                />
+              )
+            })}
+          </div>
         )}
 
         {edit && (

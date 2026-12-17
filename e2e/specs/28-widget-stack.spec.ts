@@ -142,7 +142,7 @@ test.describe('widget stacking', () => {
     await expect(stackCell(page)).toHaveAttribute('data-wid', b.id)
   })
 
-  test('switch slides via buttons, dots, keyboard arrows and horizontal swipe without triggering inner links', async ({ page, api }) => {
+  test('switch slides via dots, keyboard arrows and horizontal swipe without triggering inner links', async ({ page, api }) => {
     await api.call('POST', '/api/plugins', {
       source: `export const manifest = { id: "e2e-link-slide", name: "Link Slide", version: "1.0.0", widgets: [{ id: "card", name: "Link Card", size: "m", refresh: 300 }] };
 export async function widget() {
@@ -176,23 +176,20 @@ export async function widget() {
     await expect(dots).toHaveCount(3)
     await expect(dots.nth(0)).toHaveAttribute('aria-current', 'true')
 
-    // Next / prev buttons.
-    await stack.getByTestId('widget-stack-next').click()
+    // Dots navigation (no side arrow buttons).
+    await expect(stack.locator('.wg-stack-nav')).toHaveCount(0)
+    await dots.nth(1).click()
     await expect(stack).toHaveAttribute('data-index', '1')
     await expect(dots.nth(1)).toHaveAttribute('aria-current', 'true')
     await expect(slides.nth(1)).toHaveAttribute('data-active', '1')
     await expect(slides.nth(0)).toHaveAttribute('aria-hidden', 'true')
 
-    await stack.getByTestId('widget-stack-prev').click()
-    await expect(stack).toHaveAttribute('data-index', '0')
-
-    // Dots navigation.
     await dots.nth(2).click()
     await expect(stack).toHaveAttribute('data-index', '2')
     await expect(dots.nth(2)).toHaveAttribute('aria-current', 'true')
 
     // Keyboard ArrowLeft / ArrowRight.
-    await stack.getByTestId('widget-stack-prev').focus()
+    await stack.focus()
     await page.keyboard.press('ArrowLeft')
     await expect(stack).toHaveAttribute('data-index', '1')
     await page.keyboard.press('ArrowRight')
@@ -259,7 +256,8 @@ export async function widget() {
 
     // Switching to slide 2 triggers its first load; slide 3 remains unloaded.
     const stack = stackCell(page, stackId)
-    await stack.getByTestId('widget-stack-next').click()
+    const dots = stack.getByTestId('widget-stack-dots').getByTestId('widget-stack-dot')
+    await dots.nth(1).click()
     await expect(stack).toHaveAttribute('data-index', '1')
     await expect.poll(() => dataRequests.includes(w2.id)).toBe(true)
     await settled(page)
@@ -267,7 +265,7 @@ export async function widget() {
 
     // Returning to slide 1 reuses the cached view without skeleton flash or extra /data request.
     const w1CountBefore = dataRequests.filter((id) => id === w1.id).length
-    await stack.getByTestId('widget-stack-prev').click()
+    await dots.nth(0).click()
     await expect(stack).toHaveAttribute('data-index', '0')
     await expect(card(page, w1.id).getByTestId('widget-skeleton')).toHaveCount(0)
     await expect(card(page, w1.id).getByTestId('widget-title')).toBeVisible()
@@ -456,9 +454,10 @@ export async function widget() {
     await expect(guest.getByTestId(`widget-stack-manage-${stackId}`)).toHaveCount(0)
     await expect(guest.getByTestId(`widget-resize-${stackId}`)).toHaveCount(0)
 
-    await gStack.getByTestId('widget-stack-next').click()
+    const gDots = gStack.getByTestId('widget-stack-dots').getByTestId('widget-stack-dot')
+    await gDots.nth(1).click()
     await expect(gStack).toHaveAttribute('data-index', '1')
-    await gStack.getByTestId('widget-stack-dots').getByTestId('widget-stack-dot').nth(0).click()
+    await gDots.nth(0).click()
     await expect(gStack).toHaveAttribute('data-index', '0')
 
     // Guest context menu excludes all admin stack & edit actions.

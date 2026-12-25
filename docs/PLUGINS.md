@@ -845,19 +845,23 @@ const items = genkan.html.select(pageHtml, ".titleline > a", { base: "https://ne
 
 均需管理员权限与 CSRF 头（`X-Requested-With: genkan`，Bearer Token 免）：
 
-- **`POST /api/widgets/stack`**：请求 `{ "source_id": "<widgetId>", "target_id": "<widgetId>" }`。
-  - 将 `source`（或其所在整组堆叠）追加合并到 `target`（或其所在堆叠）末尾；合并后全体采用 `target` 的 `workspace_id`、`w`、`h` 与 `stack_interval`。
+- **`POST /api/widgets/stack`**：请求 `{ "source_id": "<widgetId>", "target_id": "<widgetId>", "w": 4, "h": 240 }`，其中 `w`、`h` 可选。
+  - 将 `source`（或其所在整组堆叠）追加合并到 `target`（或其所在堆叠）末尾；合并后全体采用 `target` 的 `workspace_id` 与 `stack_interval`，并统一为同一尺寸，不论各自原来多大。
+  - 宽度始终写成显式列宽 `1..6`：依次取请求的 `w`、`target` 的 `w`、`target` 清单 `size` 的默认列宽（s=2、m=4、l=6；目标是堆叠时按其首个成员）。
+  - 高度依次取请求的 `h`（钳制到 `80..1200`）、`target` 的 `h`。两者都没有时保持 `0`（自动高度），因为服务端不知道渲染高度；Web 界面总会传入 `h`。
+  - `w`、`h` 不传或 `<= 0` 视为未指定。
   - 校验：自身合并或已在同一堆叠返回 `400`；任一 ID 不存在返回 `404`；合并后超过 10 个成员返回 `409`。
   - 响应 `200`：`{ "stack_id": "...", "widgets": [WidgetInstance...] }`。
 - **`PATCH /api/widgets/stacks/{stackId}`**：请求字段均可选：`{ "order": ["id1","id2"], "interval": 10, "w": 4, "h": 240, "workspace_id": "...", "remove_id": "id2", "dissolve": false }`。
-  - `order` 重排成员的 `stack_order`；`interval`/`w`/`h`/`workspace_id` 同步应用到全体成员；`remove_id` 移出单个成员（剩余 `<= 1` 时自动解散）；`dissolve: true` 解散整个堆叠。
+  - `order` 重排成员的 `stack_order`；`interval`/`w`/`h`/`workspace_id` 同步应用到全体成员；`remove_id` 移出单个成员（剩余 `<= 1` 时自动解散）；`dissolve: true` 解散整个堆叠。移出或解散后，成员保留堆叠的 `w`、`h`，不恢复各自原来的尺寸。
   - 响应 `200`：`{ "widgets": [WidgetInstance...] }`。
 - **`POST /api/widgets` 与 `PATCH /api/widgets/{id}`**：支持可选 `stack_id`、`stack_order`、`stack_interval`。对已堆叠小组件修改 `w`、`h`、`workspace_id` 或 `stack_interval` 时自动同步同堆叠所有成员；将 `stack_id` 置空即退出堆叠并在需要时触发自动解散。
 - **`DELETE /api/widgets/{id}` 与 `DELETE /api/plugins/{id}`**：移除实例后检查受影响堆叠，若仅剩 1 个成员则自动解散。
 
 ### 18.3 前端交互与行为约定
 
-- **拖拽合并与排序**：编辑模式下，将小组件拖到另一个小组件（或堆叠）的**中心 50% 区域**（横向与纵向 `25%..75%`）时显示合并高亮（`.wgi[data-stack-target="1"]`），松手调用 `POST /api/widgets/stack`；落在外侧 `25%` 边缘区域仍按原有规则执行重排，不触发堆叠。
+- **拖拽合并与排序**：编辑模式下，将小组件拖到另一个小组件（或堆叠）的**中心 50% 区域**（横向与纵向 `25%..75%`）时显示合并高亮（`.wgi[data-stack-target="1"]`），松手调用 `POST /api/widgets/stack`；落在外侧 `25%` 边缘区域则执行重排，不触发堆叠。指针经过卡片间隙或边缘时布局保持不动，停留约 0.2 秒（或直接松手）才重排，因此不同尺寸的目标不会在靠近途中被顶走；重排后需再次移动指针才会重新判定。
+- **统一尺寸**：拖拽合并与“加入堆叠”弹窗都会传入目标卡片的显式列宽，以及目标的 `h`；目标为自动高度时，取其当前渲染高度（8px 步长，`80..1200`）。之后切换页签时卡片宽高不变，超出的内容在 `.wg-body` 内滚动。
 - **轮播切换（管理员与访客均可用）**：
   - 堆叠单元为 `.wgi.wgi-stack[data-testid="widget-stack"]`（带 `role="region"`、`aria-roledescription="carousel"`、`data-wid`、`data-stack-id`、`data-index`、`data-count`、`data-interval`、`data-w`、`data-h`）。
   - 支持底部指示点（`widget-stack-dots` / `widget-stack-dot`）、焦点在堆叠内时的键盘 `ArrowLeft` / `ArrowRight`，以及水平指针滑动（滑动手势结束时抑制意外点击内部链接）。

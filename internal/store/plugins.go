@@ -859,9 +859,18 @@ func (s *Store) DeleteWidget(id string) error {
 	return err
 }
 
+// StackSize is the size a new or merged stack takes. W and H override the
+// target's own size (<= 0 = not given, else clamped); DefaultW is the width to
+// store when neither W nor the target has an explicit one.
+type StackSize struct {
+	W, H     int
+	DefaultW int
+}
+
 // StackWidgets stacks sourceID (or its stack) onto targetID (or its stack),
-// returning the resulting stack_id and all stack members in stack_order.
-func (s *Store) StackWidgets(sourceID, targetID string) (string, []WidgetInstance, error) {
+// returning the resulting stack_id and all stack members in stack_order. Every
+// member is stored with the target's size, so it keeps it when it leaves.
+func (s *Store) StackWidgets(sourceID, targetID string, size StackSize) (string, []WidgetInstance, error) {
 	var stackID string
 	var out []WidgetInstance
 	err := s.commit(true, func() (bool, error) {
@@ -900,8 +909,17 @@ func (s *Store) StackWidgets(sourceID, targetID string) (string, []WidgetInstanc
 		combined = append(combined, targetIdxs...)
 		combined = append(combined, sourceIdxs...)
 		ws := target.WorkspaceID
-		ww := ClampWidgetW(target.W)
-		wh := ClampWidgetH(target.H)
+		ww := ClampWidgetW(size.W)
+		if ww == 0 {
+			ww = ClampWidgetW(target.W)
+		}
+		if ww == 0 {
+			ww = ClampWidgetW(size.DefaultW)
+		}
+		wh := ClampWidgetH(size.H)
+		if wh == 0 {
+			wh = ClampWidgetH(target.H)
+		}
 		iv := ClampStackInterval(target.StackInterval)
 		for order, idx := range combined {
 			m := &s.d.Widgets[idx]

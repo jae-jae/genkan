@@ -80,6 +80,27 @@ async function dragToTarget(page: Page, from: Locator, to: Locator, zone: 'cente
   await page.waitForTimeout(260)
 }
 
+/** Press on `from` and glide to (x, y) without ever resting on the way, however long that takes. */
+async function glide(page: Page, from: Locator, x: number, y: number) {
+  const a = (await from.boundingBox())!
+  const sx = a.x + a.width / 2
+  const sy = a.y + a.height / 2
+  await page.mouse.move(sx, sy)
+  await page.mouse.down()
+  const n = Math.ceil(Math.hypot(x - sx, y - sy) / 12)
+  for (let i = 1; i <= n; i++) {
+    await page.mouse.move(sx + ((x - sx) * i) / n, sy + ((y - sy) * i) / n)
+    await page.waitForTimeout(16)
+  }
+}
+
+const boxOf = async (l: Locator) => {
+  const b = (await l.boundingBox())!
+  return { x: b.x, y: b.y, width: Math.round(b.width), height: Math.round(b.height) }
+}
+const snap = (h: number) => Math.min(1200, Math.max(80, Math.round(h / 8) * 8))
+const domOrder = (page: Page) => page.getByTestId('widget').evaluateAll((els) => els.map((e) => e.getAttribute('data-widget-id')!))
+
 /** Right-click a widget or stack and click a context menu item (retries if a layout/bootstrap shift closes the menu). */
 async function ctxPick(page: Page, target: Locator, item: string) {
   await expect(async () => {
@@ -477,5 +498,168 @@ export async function widget() {
     await expect(gm.getByTestId('ctx-widget-refresh')).toBeVisible()
     await guest.keyboard.press('Escape')
     await gctx.close()
+  })
+
+  // [source, target]: plugin kind + size; 0 = default width / automatic height
+  type Spec = { clock?: boolean; w?: number; h?: number }
+  const cases: [string, Spec, Spec, number][] = [
+    ['small onto large, both default', {}, { clock: true }, 4],
+    ['large onto small, both default', { clock: true }, {}, 2],
+    ['short onto tall', { w: 3, h: 96 }, { w: 3, h: 400 }, 3],
+    ['tall onto short', { w: 3, h: 400 }, { w: 3, h: 96 }, 3],
+    ['full width onto narrow', { clock: true, w: 6, h: 240 }, { w: 1 }, 1],
+    ['narrow onto full width', { w: 1 }, { clock: true, w: 6 }, 6],
+  ]
+  for (const [name, src, tgt, wantW] of cases) {
+    test(`different sizes: ${name} takes the target's size for good`, async ({ page, api }) => {
+      await install(api, 'countdown')
+      await install(api, 'world-clock')
+      const mk = (o: Spec) => add(api, o.clock ? 'world-clock' : 'countdown', o.clock ? 'clock' : 'timer', { w: o.w ?? 0, h: o.h ?? 0 })
+      const a = await mk(src)
+      const b = await mk(tgt)
+      await page.setViewportSize({ width: 1280, height: 1000 })
+      await openApp(page)
+      await toggleEdit(page)
+      await settled(page)
+
+      const before = await boxOf(card(page, b.id))
+      const wantH = tgt.h || snap(before.height)
+      await glide(page, page.getByTestId(`widget-grip-${a.id}`), before.x + before.width / 2, before.y + before.height / 2)
+      await expect(cellOf(page, b.id)).toHaveAttribute('data-stack-target', '1')
+      // the target did not run away: it is still centered under the pointer
+      const at = (await card(page, b.id).boundingBox())!
+      expect(Math.abs(at.x + at.width / 2 - before.x - before.width / 2)).toBeLessThan(2)
+      expect(Math.abs(at.y + at.height / 2 - before.y - before.height / 2)).toBeLessThan(2)
+      await page.mouse.up()
+
+      const stack = stackCell(page)
+      await expect(stack).toHaveAttribute('data-count', '2')
+      const sizes = async () => (await widgetsOf(api)).map((w) => [w.w, w.h])
+      await expect.poll(sizes).toEqual([[wantW, wantH], [wantW, wantH]])
+
+      // every slide leaves the card exactly as it is, during the transition as well
+      await toggleEdit(page, false)
+      await settled(page)
+      const box0 = await boxOf(stack.locator('.wg-stack'))
+      expect([box0.width, box0.height]).toEqual([before.width, wantH])
+      const dots = stack.getByTestId('widget-stack-dot')
+      for (const k of [1, 0, 1]) {
+        await dots.nth(k).click()
+        await expect(stack).toHaveAttribute('data-index', String(k))
+        expect(await boxOf(stack.locator('.wg-stack'))).toEqual(box0)
+        await settled(page)
+        expect(await boxOf(stack.locator('.wg-stack'))).toEqual(box0)
+      }
+
+      await ctxPick(page, stack, 'ctx-widget-stack-dissolve')
+      await expect(stackCell(page)).toHaveCount(0)
+      await expect.poll(sizes).toEqual([[wantW, wantH], [wantW, wantH]])
+      await page.reload()
+      await settled(page)
+      for (const id of [a.id, b.id]) {
+        const c = await boxOf(card(page, id))
+        expect([c.width, c.height]).toEqual([before.width, wantH])
+      }
+    })
+  }
+
+  test('a card dropped onto a stack, and a stack onto a card, take the size of the target; a removed member keeps it', async ({ page, api }) => {
+    await install(api, 'countdown')
+    await install(api, 'world-clock')
+    const a = await add(api, 'countdown', 'timer', { w: 2, h: 160 })
+    const b = await add(api, 'countdown', 'timer')
+    const c = await add(api, 'world-clock', 'clock', { w: 4, h: 320 })
+    const d = await add(api, 'world-clock', 'clock', { w: 3, h: 200 })
+    await stackWidgets(api, b.id, a.id)
+    await page.setViewportSize({ width: 1280, height: 1000 })
+    await openApp(page)
+    await toggleEdit(page)
+    await settled(page)
+    const sizes = async () => Object.fromEntries((await widgetsOf(api)).map((w) => [w.id, `${w.w}x${w.h}`]))
+    const drop = async (grip: string, target: Locator) => {
+      const t = (await target.boundingBox())!
+      await glide(page, page.getByTestId(`widget-grip-${grip}`), t.x + t.width / 2, t.y + t.height / 2)
+      await page.mouse.up()
+      await settled(page)
+    }
+
+    // card -> stack
+    await drop(c.id, stackCell(page).locator('.wg-stack'))
+    await expect(stackCell(page)).toHaveAttribute('data-count', '3')
+    await expect.poll(sizes).toEqual({ [a.id]: '2x160', [b.id]: '2x160', [c.id]: '2x160', [d.id]: '3x200' })
+    // stack -> card
+    await drop(a.id, card(page, d.id))
+    await expect(stackCell(page)).toHaveAttribute('data-count', '4')
+    const all = { [a.id]: '3x200', [b.id]: '3x200', [c.id]: '3x200', [d.id]: '3x200' }
+    await expect.poll(sizes).toEqual(all)
+
+    // reorder + remove in the Manage Stack modal
+    const sid = (await widgetOf(api, d.id)).stack_id!
+    await page.getByTestId(`widget-stack-manage-${sid}`).click()
+    await page.getByTestId(`widget-stack-down-${d.id}`).click()
+    await expect.poll(async () => (await widgetOf(api, a.id)).stack_order ?? 0).toBe(0)
+    await page.getByTestId(`widget-stack-unstack-${c.id}`).click()
+    await page.getByTestId('widget-stack-close').click()
+    await expect(stackCell(page)).toHaveAttribute('data-count', '3')
+    expect(await sizes()).toEqual(all)
+    await settled(page)
+    expect((await boxOf(card(page, c.id))).height).toBe(200)
+  })
+
+  test('Join Stack modal locks the rendered height of the target; taller content scrolls inside the slide', async ({ page, api }) => {
+    await install(api, 'countdown')
+    await install(api, 'world-clock')
+    const a = await add(api, 'world-clock', 'clock', { w: 6, config: { zones: 'UTC, Asia/Tokyo, Asia/Shanghai, Europe/Berlin, Europe/London, America/New_York, America/Chicago, Australia/Sydney' } })
+    const b = await add(api, 'countdown', 'timer')
+    await openApp(page)
+    await settled(page)
+    const before = await boxOf(card(page, b.id))
+    await ctxPick(page, card(page, a.id), 'ctx-widget-stack-join')
+    await page.getByTestId(`widget-stack-join-${b.id}`).click()
+    await expect(stackCell(page)).toHaveAttribute('data-count', '2')
+    const want = [2, snap(before.height)]
+    await expect.poll(async () => (await widgetsOf(api)).map((w) => [w.w, w.h])).toEqual([want, want])
+
+    await stackCell(page).getByTestId('widget-stack-dot').nth(1).click()
+    await settled(page)
+    const body = card(page, a.id).locator('.wg-body')
+    const m = await body.evaluate((el) => {
+      el.scrollTop = 40
+      return { over: el.scrollHeight - el.clientHeight, top: el.scrollTop, bottom: el.getBoundingClientRect().bottom, card: el.closest('.wg-stack')!.getBoundingClientRect().bottom }
+    })
+    expect(m.over).toBeGreaterThan(20)
+    expect(m.top).toBeGreaterThan(0)
+    expect(m.bottom).toBeLessThan(m.card)
+  })
+
+  test('outer edge: passing through keeps the layout, resting previews the new order, a quick drop still sorts', async ({ page, api }) => {
+    await install(api, 'countdown')
+    await install(api, 'world-clock')
+    const a = await add(api, 'countdown', 'timer')
+    const b = await add(api, 'world-clock', 'clock')
+    await openApp(page)
+    await toggleEdit(page)
+    await settled(page)
+    const placed = () => page.locator('.wgi[data-wid]').evaluateAll((els) => els.sort((x, y) => Number((x as HTMLElement).style.order) - Number((y as HTMLElement).style.order)).map((e) => (e as HTMLElement).dataset.wid))
+
+    const t = await boxOf(card(page, b.id))
+    await glide(page, page.getByTestId(`widget-grip-${a.id}`), t.x + t.width * 0.88, t.y + t.height * 0.5)
+    expect(await placed()).toEqual([a.id, b.id])
+    // resting on the far edge moves the cards, and what slides under the pointer is not taken for a stack target
+    await expect.poll(placed).toEqual([b.id, a.id])
+    await page.waitForTimeout(400)
+    await expect(page.locator('.wgi[data-stack-target]')).toHaveCount(0)
+    expect(await placed()).toEqual([b.id, a.id])
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    expect(await domOrder(page)).toEqual([a.id, b.id])
+
+    // no rest at all: the drop takes the place under the pointer
+    await settled(page)
+    await glide(page, page.getByTestId(`widget-grip-${a.id}`), t.x + t.width * 0.88, t.y + t.height * 0.5)
+    await page.mouse.up()
+    await expect.poll(() => domOrder(page)).toEqual([b.id, a.id])
+    await expect.poll(async () => (await widgetsOf(api)).sort((x, y) => x.sort - y.sort).map((w) => w.id)).toEqual([b.id, a.id])
+    await expect(stackCell(page)).toHaveCount(0)
   })
 })

@@ -208,7 +208,7 @@ Data polling: each instance refetches at the widget's `refresh` seconds (min 30)
 
 **Widget stacking**:
 - Stack cell: `.wgi.wgi-stack[data-testid="widget-stack"]` (attrs `data-wid=<leadId>`, `data-stack-id=<stackId>`, `data-index`, `data-count`, `data-interval`, `data-w`, `data-h`, `role="region"`, `aria-roledescription="carousel"`).
-- Drag-to-stack drop highlight: `.wgi[data-stack-target="1"]` when dragging over the center 50% zone (`25%..75%` x & y); outer 25% edges reorder without stacking.
+- Drag-to-stack drop highlight: `.wgi[data-stack-target="1"]` when dragging over the center 50% zone (`25%..75%` x & y); outer 25% edges reorder without stacking, once the pointer rests there (~0.2 s) or drops.
 - Slides: `.wg-stack-slide` (`data-active="1"` on the active slide, `aria-hidden="true"` on inactive slides), each containing `<section data-testid="widget" data-widget-id="<id>" ...>`.
 - Carousel navigation: `widget-stack-dots` containing `widget-stack-dot` buttons (attr `data-index`, `aria-current="true"` on active), keyboard `ArrowLeft`/`ArrowRight` when focused, and horizontal pointer swipe without activating links inside cards; hidden slides defer `/api/widgets/{id}/data` until first shown.
 - Edit mode controls on a stack: active slide controls `widget-edit-<activeId>`, `widget-more-<activeId>`, `widget-delete-<activeId>`, `widget-grip-<activeId>`, stack manage button `widget-stack-manage-<stackId>`, and shared resize handle `widget-resize-<stackId>`.

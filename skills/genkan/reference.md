@@ -528,7 +528,7 @@ gk PATCH /api/widgets/$W '{"config":{"zones":"UTC, Europe/Berlin"}}' | jq .confi
 
 ### POST /api/widgets/stack
 
-Stacks two widgets (or merges two stacks) together. Body: `{"source_id":"<widgetId>","target_id":"<widgetId>"}`. Merges `source` (or its entire stack) onto the end of `target` (or its stack); all members adopt `target`'s `workspace_id`, `w`, `h` and `stack_interval`. Stacks hold at most 10 widgets (`409` if exceeded, `400` if self or already in the same stack, `404` if either id is missing). Response: `{"stack_id":"...","widgets":[...]}`.
+Stacks two widgets (or merges two stacks) together. Body: `{"source_id":"<widgetId>","target_id":"<widgetId>","w":4,"h":240}` (`w` and `h` optional). Merges `source` (or its entire stack) onto the end of `target` (or its stack); all members adopt `target`'s `workspace_id` and `stack_interval` and are resized to one size, whatever they had before. Width: `w`, else the target's `w`, else the default of the target's manifest size, always stored as explicit columns (`1`-`6`). Height: `h` (clamped to `80`-`1200`), else the target's `h`; if that is `0` too, the stack keeps automatic height and changes height between slides, so send `h` to lock it. Members keep the unified size after they are removed or the stack is dissolved. Stacks hold at most 10 widgets (`409` if exceeded, `400` if self or already in the same stack, `404` if either id is missing). Response: `{"stack_id":"...","widgets":[...]}`.
 
 ```bash
 W2=$(gk POST /api/widgets '{"plugin":"world-clock","widget":"clock","config":{"zones":"America/New_York"}}' | jq -r .id)

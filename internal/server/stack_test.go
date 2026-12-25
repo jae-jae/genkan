@@ -150,3 +150,84 @@ func TestWidgetStackREST(t *testing.T) {
 		}
 	}
 }
+
+const sizesPlugin = `export const manifest = {
+  id: "sizes", name: "Sizes", version: "1.0.0",
+  widgets: [{ id: "s", name: "S", size: "s" }, { id: "m", name: "M", size: "m" }, { id: "l", name: "L", size: "l" }, { id: "none", name: "None" }],
+};
+export async function widget() { return { body: [] } }
+`
+
+func TestWidgetStackUnifiedSize(t *testing.T) {
+	e := setup(t)
+	admin := e.admin()
+	admin.mustJSON("POST", "/api/plugins", jsonBody(map[string]any{"source": sizesPlugin}), nil)
+	type wg struct {
+		ID      string `json:"id"`
+		W       int    `json:"w"`
+		H       int    `json:"h"`
+		StackID string `json:"stack_id"`
+	}
+	type resp struct {
+		StackID string `json:"stack_id"`
+		Widgets []wg   `json:"widgets"`
+	}
+	add := func(widget string, w, h int) string {
+		t.Helper()
+		var out wg
+		admin.mustJSON("POST", "/api/widgets", jsonBody(map[string]any{"plugin": "sizes", "widget": widget, "w": w, "h": h}), &out)
+		return out.ID
+	}
+	check := func(ws []wg, n, w, h int) {
+		t.Helper()
+		if len(ws) != n {
+			t.Fatalf("got %d widgets, want %d", len(ws), n)
+		}
+		for _, x := range ws {
+			if x.W != w || x.H != h {
+				t.Fatalf("widget %+v, want %dx%d", x, w, h)
+			}
+		}
+	}
+	stack := func(src, tgt string, extra map[string]any) resp {
+		t.Helper()
+		body := map[string]any{"source_id": src, "target_id": tgt}
+		for k, v := range extra {
+			body[k] = v
+		}
+		var r resp
+		admin.mustJSON("POST", "/api/widgets/stack", jsonBody(body), &r)
+		return r
+	}
+
+	// without w / h the manifest size of the target gives the width; an automatic height stays automatic
+	for widget, want := range map[string]int{"s": 2, "m": 4, "l": 6, "none": 4} {
+		check(stack(add("m", 1, 500), add(widget, 0, 0), nil).Widgets, 2, want, 0)
+	}
+	// an explicit target size is taken as it is
+	check(stack(add("l", 0, 0), add("s", 3, 200), nil).Widgets, 2, 3, 200)
+	// w / h from the client win and are clamped
+	check(stack(add("l", 0, 0), add("s", 0, 0), map[string]any{"w": 2, "h": 176}).Widgets, 2, 2, 176)
+	check(stack(add("l", 0, 0), add("s", 0, 0), map[string]any{"w": 50, "h": 7}).Widgets, 2, 6, 80)
+
+	// a stack with the default width (w = 0) is as wide as its first slide, whichever member is named as the target
+	lead, second := add("s", 0, 0), add("l", 0, 0)
+	r := stack(second, lead, nil)
+	admin.mustJSON("PATCH", "/api/widgets/stacks/"+r.StackID, `{"w":0}`, nil)
+	third := add("m", 0, 0)
+	r = stack(third, second, map[string]any{"h": 240})
+	check(r.Widgets, 3, 2, 240)
+
+	// removed and dissolved members keep the unified size
+	var p resp
+	admin.mustJSON("PATCH", "/api/widgets/stacks/"+r.StackID, fmt.Sprintf(`{"remove_id":%q}`, third), &p)
+	check(p.Widgets, 3, 2, 240)
+	var gone resp
+	admin.mustJSON("PATCH", "/api/widgets/stacks/"+r.StackID, `{"dissolve":true}`, &gone)
+	check(gone.Widgets, 2, 2, 240)
+	for _, x := range gone.Widgets {
+		if x.StackID != "" {
+			t.Fatalf("still stacked: %+v", x)
+		}
+	}
+}

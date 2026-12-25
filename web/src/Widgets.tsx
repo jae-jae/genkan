@@ -415,9 +415,19 @@ async function patchWidget(id: string, body: { w?: number; h?: number; workspace
   }
 }
 
+/** The size a stack takes from its target card: explicit columns, and the height it is rendered with right now when that is automatic. */
+function stackSize(targetId: string): { w?: number; h?: number } {
+  const tgt = widgets.value.find((x) => x.id === targetId)
+  if (!tgt) return {}
+  const def = plugins.value.find((p) => p.id === tgt.plugin)?.widgets?.find((d) => d.id === tgt.widget)
+  // offsetHeight ignores transforms (the drop highlight scales the card)
+  const px = tgt.h || document.querySelector<HTMLElement>(`.widgets > [data-wid="${targetId}"] > .wg`)?.offsetHeight
+  return { w: effW(tgt.w, def?.size || 'm'), h: px ? snapH(px) : undefined }
+}
+
 export async function stackWidgets(sourceId: string, targetId: string): Promise<boolean> {
   try {
-    const r = await post<{ stack_id: string; widgets: WidgetInstance[] }>('/api/widgets/stack', { source_id: sourceId, target_id: targetId })
+    const r = await post<{ stack_id: string; widgets: WidgetInstance[] }>('/api/widgets/stack', { source_id: sourceId, target_id: targetId, ...stackSize(targetId) })
     if (r?.widgets?.length) mergeWidgets(r.widgets)
     else await load()
     toast(t('widget.stackStacked'), 'success')
@@ -525,9 +535,15 @@ export function askDelete(w: WidgetInstance, name: string) {
 }
 
 // ---------- drag to reorder (pointer events + touch long press) ----------
+const over = (r: DOMRect, x: number, y: number) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+
 function rectDist(r: DOMRect, x: number, y: number) {
   return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom))
 }
+
+/** the pointer rests once it stays within REST_PX for REST_MS */
+const REST_PX = 4
+const REST_MS = 180
 
 function inMergeCenter(r: DOMRect, x: number, y: number) {
   return x >= r.left + r.width * 0.25 && x <= r.right - r.width * 0.25 && y >= r.top + r.height * 0.25 && y <= r.bottom - r.height * 0.25
@@ -536,6 +552,8 @@ function inMergeCenter(r: DOMRect, x: number, y: number) {
 /**
  * Pure DOM preview while dragging: the dragged cell becomes a dashed placeholder and the other cells are re-ordered with CSS `order`
  * (no DOM moves, so focus and pointer capture survive), animated FLIP-style. Hovering the center 50% of another card targets stack merge.
+ * Cards re-flow only when the pointer rests (or drops) outside a center: a pointer on its way through a gap or an outer edge must not push
+ * the target away. After a re-flow nothing is judged until the pointer moves again, as other cards may have slid under it.
  */
 export function beginReorder(e: PointerEvent, area: HTMLElement, id: string, order: string[], units: GridUnit[]) {
   const cell = area.querySelector<HTMLElement>(`:scope > [data-wid="${id}"]`)
@@ -551,7 +569,12 @@ export function beginReorder(e: PointerEvent, area: HTMLElement, id: string, ord
   let ghost: HTMLElement | null = null
   let offX = 0
   let offY = 0
-  let last = 0
+  let px = 0 // last pointer position in the viewport
+  let py = 0
+  let restX = 0 // where the pointer came to rest, relative to the area (so auto-scrolling counts as moving)
+  let restY = 0
+  let restAt = 0
+  let settled = false // re-flowed for this resting place
   let mergeTargetWid = ''
   const cells = () => Array.from(area.querySelectorAll<HTMLElement>(':scope > .wgi'))
   const clearMerge = () => {
@@ -582,6 +605,32 @@ export function beginReorder(e: PointerEvent, area: HTMLElement, id: string, ord
       c.style.transform = ''
     }
   }
+  /** moves the dragged card next to the cell nearest to the pointer in `cur`; false = already there */
+  const place = (x: number, y: number) => {
+    let hit: HTMLElement | null = null
+    let bd = 1e9
+    for (const c of cells()) {
+      if (c === cell) continue
+      const d = rectDist(c.getBoundingClientRect(), x, y)
+      if (d < bd) {
+        bd = d
+        hit = c
+      }
+    }
+    if (!hit) return false
+    const next = cur.filter((k) => k !== id)
+    let at = 0
+    if (hit.dataset.wid) {
+      const r = hit.getBoundingClientRect()
+      // the cell's top-left half inserts before it, the bottom-right half after it
+      const before = (x - r.left) / (r.width || 1) + (y - r.top) / (r.height || 1) < 1
+      at = next.indexOf(hit.dataset.wid) + (before ? 0 : 1)
+    }
+    next.splice(at, 0, id)
+    if (next.join() === cur.join()) return false
+    cur = next
+    return true
+  }
   track(e, {
     touchDelay: 260,
     threshold: 5,
@@ -602,10 +651,21 @@ export function beginReorder(e: PointerEvent, area: HTMLElement, id: string, ord
     },
     onMove: (x, y) => {
       if (!ghost) return
+      px = x
+      py = y
       ghost.style.transform = `translate(${x - offX}px,${y - offY}px) scale(1.03)`
+      const ar = area.getBoundingClientRect()
+      const now = performance.now()
+      if (Math.hypot(x - ar.left - restX, y - ar.top - restY) > REST_PX) {
+        restX = x - ar.left
+        restY = y - ar.top
+        restAt = now
+        settled = false
+      }
+      if (settled) return
       const els = cells()
       const rc = cell.getBoundingClientRect()
-      if (x >= rc.left && x <= rc.right && y >= rc.top && y <= rc.bottom) {
+      if (over(rc, x, y)) {
         clearMerge()
         return // over the placeholder: stay
       }
@@ -633,37 +693,14 @@ export function beginReorder(e: PointerEvent, area: HTMLElement, id: string, ord
         return // freeze reorder preview while targeting stack merge
       }
       clearMerge()
-      const now = performance.now()
-      if (now - last < 170) return // let the previous re-flow settle before judging again
-      let hit: HTMLElement | null = null
-      let bd = 1e9
-      for (const c of els) {
-        if (c === cell) continue
-        const r = c.getBoundingClientRect()
-        const d = rectDist(r, x, y)
-        if (d < bd) {
-          bd = d
-          hit = c
-        }
-      }
-      if (!hit) return
-      const rest = cur.filter((k) => k !== id)
-      let at = 0
-      if (hit.dataset.wid) {
-        const r = hit.getBoundingClientRect()
-        // the cell's top-left half inserts before it, the bottom-right half after it
-        const before = (x - r.left) / (r.width || 1) + (y - r.top) / (r.height || 1) < 1
-        at = rest.indexOf(hit.dataset.wid) + (before ? 0 : 1)
-      }
-      const next = rest.slice()
-      next.splice(at, 0, id)
-      if (next.join() === cur.join()) return
-      cur = next
-      last = now
-      setOrder()
+      if (now - restAt < REST_MS) return
+      settled = true
+      if (place(x, y)) setOrder()
     },
     onEnd: (commit) => {
       const tgt = mergeTargetWid
+      // dropped before the pointer came to rest: take the place under it
+      if (commit && !tgt && !settled && !over(cell.getBoundingClientRect(), px, py)) place(px, py)
       clearMerge()
       ghost?.remove()
       delete cell.dataset.ph

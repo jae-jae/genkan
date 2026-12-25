@@ -311,6 +311,8 @@ func (s *Server) handleWidgetStack(w http.ResponseWriter, r *http.Request, _ Rol
 	var req struct {
 		SourceID string `json:"source_id"`
 		TargetID string `json:"target_id"`
+		W        int    `json:"w"` // optional; 0 = the target's width
+		H        int    `json:"h"` // optional; 0 = the target's height
 	}
 	if !readJSON(w, r, &req, maxJSONBody) {
 		return
@@ -319,7 +321,7 @@ func (s *Server) handleWidgetStack(w http.ResponseWriter, r *http.Request, _ Rol
 		writeErr(w, http.StatusBadRequest, "source_id and target_id are required")
 		return
 	}
-	stackID, widgets, err := s.plugins.StackWidgets(req.SourceID, req.TargetID)
+	stackID, widgets, err := s.plugins.StackWidgets(req.SourceID, req.TargetID, req.W, req.H)
 	if err != nil {
 		failPlugin(w, err)
 		return

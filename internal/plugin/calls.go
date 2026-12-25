@@ -258,9 +258,36 @@ func (m *Manager) DeleteWidget(id string) error {
 
 func (m *Manager) ReorderWidgets(ids []string) error { return m.st.ReorderWidgets(ids) }
 
-// StackWidgets stacks sourceID (or its stack) onto targetID (or its stack).
-func (m *Manager) StackWidgets(sourceID, targetID string) (string, []WidgetOut, error) {
-	stackID, ws, err := m.st.StackWidgets(sourceID, targetID)
+// defaultWidth is the width in columns a widget with w = 0 is shown with; it
+// mirrors effW in web/src/Widgets.tsx.
+func (m *Manager) defaultWidth(w store.WidgetInstance) int {
+	if _, d, err := m.widgetDecl(w.Plugin, w.Widget); err == nil {
+		switch d.Size {
+		case "s":
+			return 2
+		case "l":
+			return 6
+		}
+	}
+	return 4 // "m", also when the plugin is broken or gone
+}
+
+// StackWidgets stacks sourceID (or its stack) onto targetID (or its stack). All
+// members get the target's size; w and h (0 = not given) override it.
+func (m *Manager) StackWidgets(sourceID, targetID string, w, h int) (string, []WidgetOut, error) {
+	size := store.StackSize{W: w, H: h}
+	if lead, ok := m.st.GetWidget(targetID); ok && lead.W == 0 {
+		// a stack is shown with the default width of its first slide
+		if lead.StackID != "" {
+			for _, x := range m.st.Widgets() {
+				if x.StackID == lead.StackID && x.StackOrder < lead.StackOrder {
+					lead = x
+				}
+			}
+		}
+		size.DefaultW = m.defaultWidth(lead)
+	}
+	stackID, ws, err := m.st.StackWidgets(sourceID, targetID, size)
 	if err != nil {
 		return "", nil, err
 	}

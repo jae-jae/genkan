@@ -377,10 +377,12 @@ func (s *Server) pluginTools() []tool {
 		},
 		{
 			name: "stack_widgets", title: "Stack widgets",
-			desc: "Stack a source widget (or its stack) onto a target widget (or its stack). Max 10 widgets per stack; members adopt the target's workspace_id, w, h and stack_interval. 将小组件堆叠在一起。",
+			desc: "Stack a source widget (or its stack) onto a target widget (or its stack). Max 10 widgets per stack; members adopt the target's workspace_id and stack_interval and are all resized to the target's size (its default width is stored as explicit columns); they keep that size after leaving the stack. 将小组件堆叠在一起。",
 			schema: obj(M{
 				"source_id": str("Source widget instance id."),
 				"target_id": str("Target widget instance id."),
+				"w":         M{"type": "integer", "minimum": 1, "maximum": 6, "description": "Optional width in grid columns of 6 for all members (default: the target's width)."},
+				"h":         M{"type": "integer", "minimum": 80, "maximum": 1200, "description": "Optional height in pixels for all members (default: the target's height, which may be automatic)."},
 			}, "source_id", "target_id"),
 			fn: func(args json.RawMessage) (any, error) {
 				m, err := mgr()
@@ -390,6 +392,8 @@ func (s *Server) pluginTools() []tool {
 				var a struct {
 					SourceID string `json:"source_id"`
 					TargetID string `json:"target_id"`
+					W        int    `json:"w"`
+					H        int    `json:"h"`
 				}
 				if err := decode(args, &a); err != nil {
 					return nil, err
@@ -397,7 +401,7 @@ func (s *Server) pluginTools() []tool {
 				if a.SourceID == "" || a.TargetID == "" {
 					return nil, errors.New("source_id and target_id are required")
 				}
-				stackID, widgets, err := m.StackWidgets(a.SourceID, a.TargetID)
+				stackID, widgets, err := m.StackWidgets(a.SourceID, a.TargetID, a.W, a.H)
 				if err != nil {
 					return nil, err
 				}

@@ -115,3 +115,34 @@ func TestWidgetStackMCPTools(t *testing.T) {
 		t.Fatalf("expected error on missing stack: %v", r)
 	}
 }
+
+func TestStackWidgetsMCPSize(t *testing.T) {
+	s, _ := newPluginSrv(t)
+	if r := call(t, s, "install_plugin", map[string]any{"source": mcpPlugin}); r["isError"] != nil {
+		t.Fatalf("install: %v", r)
+	}
+	add := func(w, h int) string {
+		t.Helper()
+		r := call(t, s, "add_widget", map[string]any{"plugin": "mcp-demo", "widget": "w", "config": map[string]any{"label": "L"}, "w": w, "h": h})
+		return structured(t, r)["widget"].(map[string]any)["id"].(string)
+	}
+	for _, tc := range []struct {
+		args map[string]any
+		w, h float64
+	}{
+		{map[string]any{}, 4, 0}, // the manifest has no size: "m"
+		{map[string]any{"w": 3, "h": 200}, 3, 200},
+		{map[string]any{"w": 9, "h": 10}, 6, 80},
+	} {
+		tc.args["source_id"], tc.args["target_id"] = add(1, 300), add(0, 0)
+		r := call(t, s, "stack_widgets", tc.args)
+		if r["isError"] != nil {
+			t.Fatalf("stack_widgets: %v", r)
+		}
+		for _, x := range structured(t, r)["widgets"].([]any) {
+			if m := x.(map[string]any); m["w"] != tc.w || m["h"] != tc.h {
+				t.Errorf("args %v: got %vx%v, want %vx%v", tc.args, m["w"], m["h"], tc.w, tc.h)
+			}
+		}
+	}
+}

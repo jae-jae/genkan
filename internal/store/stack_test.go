@@ -47,7 +47,7 @@ func TestStackWidgetsSingleAndMerge(t *testing.T) {
 	e, _ := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws1.ID, W: 2, H: 100})
 
 	// single + single
-	sid1, members, err := s.StackWidgets(b.ID, a.ID)
+	sid1, members, err := s.StackWidgets(b.ID, a.ID, StackSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestStackWidgetsSingleAndMerge(t *testing.T) {
 	}
 
 	// stack + single (target is existing stack, source is single)
-	sid2, members2, err := s.StackWidgets(c.ID, a.ID)
+	sid2, members2, err := s.StackWidgets(c.ID, a.ID, StackSize{})
 	if err != nil || sid2 != sid1 || len(members2) != 3 {
 		t.Fatalf("single onto stack: sid=%q err=%v members=%+v", sid2, err, members2)
 	}
@@ -73,13 +73,13 @@ func TestStackWidgetsSingleAndMerge(t *testing.T) {
 	}
 
 	// second stack (d + e)
-	sidOther, _, err := s.StackWidgets(e.ID, d.ID)
+	sidOther, _, err := s.StackWidgets(e.ID, d.ID, StackSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// stack + stack: merge sid1 onto sidOther (target=d's stack, source=a's stack)
-	mergedID, merged, err := s.StackWidgets(b.ID, d.ID)
+	mergedID, merged, err := s.StackWidgets(b.ID, d.ID, StackSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,16 +94,16 @@ func TestStackWidgetsSingleAndMerge(t *testing.T) {
 	}
 
 	// error cases: missing, self, same stack
-	if _, _, err := s.StackWidgets("nope", a.ID); ErrKind(err) != KindNotFound {
+	if _, _, err := s.StackWidgets("nope", a.ID, StackSize{}); ErrKind(err) != KindNotFound {
 		t.Errorf("missing source: %v", err)
 	}
-	if _, _, err := s.StackWidgets(a.ID, "nope"); ErrKind(err) != KindNotFound {
+	if _, _, err := s.StackWidgets(a.ID, "nope", StackSize{}); ErrKind(err) != KindNotFound {
 		t.Errorf("missing target: %v", err)
 	}
-	if _, _, err := s.StackWidgets(a.ID, a.ID); ErrKind(err) != KindInvalid {
+	if _, _, err := s.StackWidgets(a.ID, a.ID, StackSize{}); ErrKind(err) != KindInvalid {
 		t.Errorf("self stack: %v", err)
 	}
-	if _, _, err := s.StackWidgets(a.ID, d.ID); ErrKind(err) != KindInvalid {
+	if _, _, err := s.StackWidgets(a.ID, d.ID, StackSize{}); ErrKind(err) != KindInvalid {
 		t.Errorf("same stack: %v", err)
 	}
 }
@@ -115,7 +115,7 @@ func TestStackMaxSizeAndCreateInStack(t *testing.T) {
 
 	w1, _ := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws.ID, W: 4, H: 200})
 	w2, _ := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws.ID})
-	sid, _, err := s.StackWidgets(w2.ID, w1.ID)
+	sid, _, err := s.StackWidgets(w2.ID, w1.ID, StackSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestStackMaxSizeAndCreateInStack(t *testing.T) {
 
 	// 11th via StackWidgets must conflict
 	extra, _ := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws.ID})
-	if _, _, err := s.StackWidgets(extra.ID, w1.ID); ErrKind(err) != KindConflict {
+	if _, _, err := s.StackWidgets(extra.ID, w1.ID, StackSize{}); ErrKind(err) != KindConflict {
 		t.Errorf("11th StackWidgets: %v", err)
 	}
 }
@@ -158,11 +158,11 @@ func TestUpdateStackAndDissolve(t *testing.T) {
 	w2, _ := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws1.ID})
 	w3, _ := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws1.ID})
 	// w1=0, w2=1, w3=2 sort
-	sid, _, err := s.StackWidgets(w2.ID, w1.ID)
+	sid, _, err := s.StackWidgets(w2.ID, w1.ID, StackSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.StackWidgets(w3.ID, w1.ID); err != nil {
+	if _, _, err := s.StackWidgets(w3.ID, w1.ID, StackSize{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -218,7 +218,7 @@ func TestUpdateStackAndDissolve(t *testing.T) {
 	}
 
 	// RemoveID auto-dissolve when <= 1 left
-	sid2, _, _ := s.StackWidgets(w2.ID, w1.ID)
+	sid2, _, _ := s.StackWidgets(w2.ID, w1.ID, StackSize{})
 	afterRemove, err := s.UpdateStack(sid2, WidgetStackPatch{RemoveID: w1.ID})
 	if err != nil || len(afterRemove) != 2 {
 		t.Fatalf("remove_id: len=%d err=%v", len(afterRemove), err)
@@ -239,8 +239,8 @@ func TestUpdateWidgetSyncsStack(t *testing.T) {
 	w1, _ := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws1.ID})
 	w2, _ := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws1.ID})
 	w3, _ := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws1.ID})
-	sid, _, _ := s.StackWidgets(w2.ID, w1.ID)
-	_, _, _ = s.StackWidgets(w3.ID, w1.ID)
+	sid, _, _ := s.StackWidgets(w2.ID, w1.ID, StackSize{})
+	_, _, _ = s.StackWidgets(w3.ID, w1.ID, StackSize{})
 
 	// Patching w, h, workspace_id, stack_interval on one member syncs to all
 	if _, err := s.UpdateWidget(w2.ID, WidgetPatch{
@@ -304,7 +304,7 @@ func TestStackAutoDissolveOnDeletes(t *testing.T) {
 	// DeleteWidget auto-dissolve
 	a1, _ := s.CreateWidget(WidgetInput{Plugin: "plug-a", Widget: "w", WorkspaceID: ws1.ID})
 	a2, _ := s.CreateWidget(WidgetInput{Plugin: "plug-a", Widget: "w", WorkspaceID: ws1.ID})
-	_, _, _ = s.StackWidgets(a2.ID, a1.ID)
+	_, _, _ = s.StackWidgets(a2.ID, a1.ID, StackSize{})
 	if err := s.DeleteWidget(a2.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestStackAutoDissolveOnDeletes(t *testing.T) {
 
 	// DeletePlugin auto-dissolve (stack across two plugins)
 	b1, _ := s.CreateWidget(WidgetInput{Plugin: "plug-b", Widget: "w", WorkspaceID: ws1.ID})
-	_, _, _ = s.StackWidgets(b1.ID, a1.ID)
+	_, _, _ = s.StackWidgets(b1.ID, a1.ID, StackSize{})
 	if err := s.DeletePlugin("plug-b"); err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,7 @@ func TestStackAutoDissolveOnDeletes(t *testing.T) {
 	// DeleteWorkspace removes stack widgets cleanly
 	c1, _ := s.CreateWidget(WidgetInput{Plugin: "plug-a", Widget: "w", WorkspaceID: ws2.ID})
 	c2, _ := s.CreateWidget(WidgetInput{Plugin: "plug-a", Widget: "w", WorkspaceID: ws2.ID})
-	_, _, _ = s.StackWidgets(c2.ID, c1.ID)
+	_, _, _ = s.StackWidgets(c2.ID, c1.ID, StackSize{})
 	if err := s.DeleteWorkspace(ws2.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestStackExportImportReplaceAndMerge(t *testing.T) {
 	savePlugin(t, s1, "plug")
 	w1, _ := s1.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws1.ID, W: 4, H: 200})
 	w2, _ := s1.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", WorkspaceID: ws1.ID})
-	sid, _, err := s1.StackWidgets(w2.ID, w1.ID)
+	sid, _, err := s1.StackWidgets(w2.ID, w1.ID, StackSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,5 +457,75 @@ func TestStackExportImportReplaceAndMerge(t *testing.T) {
 	c1, _ := s3.GetWidget("c1")
 	if c1.StackID != "" {
 		t.Fatalf("overlong stack_id should drop: %+v", c1)
+	}
+}
+
+func TestStackWidgetsUnifiesSize(t *testing.T) {
+	cases := []struct {
+		name   string
+		tw, th int
+		size   StackSize
+		ww, wh int
+	}{
+		{"target size", 4, 240, StackSize{}, 4, 240},
+		{"target size beats the default width", 4, 240, StackSize{DefaultW: 2}, 4, 240},
+		{"default width, auto height stays", 0, 0, StackSize{DefaultW: 6}, 6, 0},
+		{"measured height", 0, 0, StackSize{H: 176, DefaultW: 2}, 2, 176},
+		{"explicit size wins", 4, 240, StackSize{W: 3, H: 320, DefaultW: 2}, 3, 320},
+		{"clamped down", 0, 0, StackSize{W: 99, H: 9999}, 6, 1200},
+		{"clamped up", 0, 0, StackSize{W: 1, H: 5}, 1, 80},
+		{"negative = not given", 5, 200, StackSize{W: -1, H: -1}, 5, 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := open(t)
+			savePlugin(t, s, "plug")
+			mk := func(w, h int) WidgetInstance {
+				wi, err := s.CreateWidget(WidgetInput{Plugin: "plug", Widget: "w", W: w, H: h})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return wi
+			}
+			check := func(step string, ws []WidgetInstance) {
+				t.Helper()
+				for _, w := range ws {
+					if w.W != tc.ww || w.H != tc.wh {
+						t.Fatalf("%s: %s is %dx%d, want %dx%d", step, w.ID, w.W, w.H, tc.ww, tc.wh)
+					}
+				}
+			}
+			target, b, c, d := mk(tc.tw, tc.th), mk(1, 100), mk(6, 900), mk(0, 0)
+			// the source is a stack of its own size
+			if _, _, err := s.StackWidgets(c.ID, b.ID, StackSize{}); err != nil {
+				t.Fatal(err)
+			}
+			sid, ws, err := s.StackWidgets(c.ID, target.ID, tc.size)
+			if err != nil || len(ws) != 3 {
+				t.Fatalf("stack: %v %+v", err, ws)
+			}
+			check("stacked", ws)
+			// onto a stack: its own size is the base now
+			if _, ws, err = s.StackWidgets(d.ID, target.ID, StackSize{}); err != nil || len(ws) != 4 {
+				t.Fatalf("join: %v %+v", err, ws)
+			}
+			check("joined", ws)
+			// a new lead, a removed member and a dissolved stack keep the size
+			for _, p := range []WidgetStackPatch{
+				{Order: []string{c.ID, d.ID, b.ID, target.ID}},
+				{RemoveID: c.ID},
+				{Dissolve: true},
+			} {
+				if _, err := s.UpdateStack(sid, p); err != nil {
+					t.Fatal(err)
+				}
+				check("patched", s.Widgets())
+			}
+			for _, w := range s.Widgets() {
+				if w.StackID != "" {
+					t.Fatalf("still stacked: %+v", w)
+				}
+			}
+		})
 	}
 }

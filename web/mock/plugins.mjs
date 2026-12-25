@@ -589,7 +589,8 @@ export function createPluginsMock({ send, workspaces, bump }) {
       const srcMembers = src.stack_id ? stackMembers(src.stack_id) : [src]
       if (tgtMembers.length + srcMembers.length > MAX_STACK_SIZE) return send(res, 409, { error: `stack cannot exceed ${MAX_STACK_SIZE} widgets` }), true
       const stackId = tgt.stack_id || id()
-      const shared = { workspace_id: tgt.workspace_id, w: tgt.w, h: tgt.h, stack_interval: clampStackInterval(tgt.stack_interval) }
+      const size = installed.find((x) => x.id === tgtMembers[0].plugin)?.widgets?.find((x) => x.id === tgtMembers[0].widget)?.size || 'm'
+      const shared = { workspace_id: tgt.workspace_id, w: clampW(body.w) || tgt.w || { s: 2, m: 4, l: 6 }[size] || 3, h: clampH(body.h) || tgt.h, stack_interval: clampStackInterval(tgt.stack_interval) }
       const combined = [...tgtMembers, ...srcMembers]
       combined.forEach((item, idx) => {
         item.stack_id = stackId
